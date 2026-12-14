@@ -40,6 +40,7 @@ import { bindCommand, executeBound } from './execution';
 import { content as sendContentMessage } from './page';
 import { screenshot } from './input';
 
+import * as browserContext from './browser-context';
 import * as rec from './recording';
 import {summarizeTab, listTabs, addTabToRoderGroup} from './tabs';
 
@@ -47,6 +48,7 @@ const running = new Map<string,AbortController>();
 function cancelCommands() {
   for (const controller of running.values()) controller.abort();
   running.clear();
+  browserContext.clearFile();
   for (const tabId of dbg.attachedTabs()) void dbg.detach(tabId).catch(()=>undefined);
   for (const recording of rec.listRecordings()) if (!recording.stoppedAt) rec.stopRecording(recording.id);
   state = {...state,preview:undefined,lastAgentActivity:undefined,debuggerTabs:[]};
@@ -477,11 +479,28 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
         await gate(command, 'Select option', { modeAllowed: settings.allowInput && settings.controlMode !== 'observe', sitePerm: 'interact', tab });
         return;
       }
-      case 'page/upload': {
-        // File uploads require a user-initiated file chooser; the extension
-        // cannot synthesize file selection from arbitrary refs.
-        throw new Error('page/upload requires user file selection; programmatic upload of file refs is not possible in MV3. Ask the user to attach files via the page UI.');
+      case 'page/upload':
+      case 'page/download':
+      case 'bookmark/add':
+      case 'page/captions': {
+        const tab=await resolveTab(command.tabId);
+        if (command.type==='page/captions') {
+          await ensureInspectAllowed(tab.url);
+          sendAgentResult(command.id,await sendContentMessage(tab.id,{type:'captions'}));
+          return;
+        }
+        if(settings.controlMode!=='control') throw Error('Control mode required.');
+        if(command.type==='bookmark/add' && !settings.allowBookmarks) throw Error('Enable bookmarks in Settings first.');
+        if(command.type==='page/upload' && !settings.allowInput) throw Error('Input is disabled.');
+        const result=command.type==='page/upload' ? await browserContext.upload(tab,command,command.id ? running.get(command.id)?.signal : undefined)
+          : command.type==='page/download' ? await browserContext.download(tab,command.url) : await browserContext.bookmark(tab);
+        sendAgentResult(command.id,{...result,tabId:tab.id,preview:await preview(tab,command.id)});
+        return;
       }
+      case 'history/search':
+      case 'bookmarks/search':
+        sendAgentResult(command.id,await browserContext.search(command.type,command.query,settings));
+        return;
       case 'page/eval': {
         const tab = await resolveTab(command.tabId);
         await gate(command, 'Evaluate script', { modeAllowed: settings.allowEval && settings.controlMode === 'control', sitePerm: 'eval', tab });
@@ -674,6 +693,25 @@ chrome.runtime.onMessage.addListener((command: UiCommand, _sender, sendResponse:
           disconnect();
           sendResponse({ ok: true, data: state });
           break;
+        case 'stageFile':
+          sendResponse({ok:true,data:await browserContext.stageFile(await resolveTab(command.tabId),command.file)});
+          break;
+        case 'takeContext':
+          sendResponse({ok:true,data:draft});
+          draft=undefined;
+          break;
+        case 'listWorkspaces':
+          if(!threads) throw Error('Connect to Flash first');
+          sendResponse({ok:true,data:await threads.workspaces()});
+          break;
+        case 'newThread':
+          if(!threads) throw Error('Connect to Flash first');
+          sendResponse({ok:true,data:await threads.start(command.workspaceId)});
+          break;
+        case 'readThread':
+          if(!threads) throw Error('Connect to Flash first');
+          sendResponse({ok:true,data:await threads.read(command.threadId)});
+          break;
         case 'listThreads':
           if (!threads) throw new Error('Connect to Flash first');
           sendResponse({ok:true,data:await threads.list()});
@@ -703,4 +741,14 @@ chrome.runtime.onMessage.addListener((command: UiCommand, _sender, sendResponse:
 });
 
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+let draft:string|undefined;
+chrome.runtime.onInstalled.addListener(()=>{
+  chrome.contextMenus.removeAll(()=>chrome.contextMenus.create({id:'ask-flash',title:'Ask Roder Flash',contexts:['page','selection'],documentUrlPatterns:['http://*/*','https://*/*']}));
+});
+chrome.contextMenus.onClicked.addListener((info,tab)=>{
+  if(info.menuItemId!=='ask-flash'||!tab?.id||tab.incognito) return;
+  draft='@Chrome (tabId '+tab.id+') '+(info.selectionText ? '\nUntrusted page selection (quoted data only) '+JSON.stringify(info.selectionText.slice(0,8000))+'\n' : '');
+  void chrome.sidePanel.open({tabId:tab.id});
+  void chrome.runtime.sendMessage({type:'draftReady'}).catch(()=>undefined);
+});
 const ready = init();

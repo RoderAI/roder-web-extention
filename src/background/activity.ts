@@ -1,4 +1,10 @@
 const actions: Record<string, string> = {
+  'page/upload':'Attaching a file',
+  'page/download':'Starting a download',
+  'page/captions':'Reading video captions',
+  'bookmark/add':'Bookmarking the page',
+  'bookmarks/search':'Searching bookmarks',
+  'history/search':'Searching browser history',
   'tabs/list': 'Checking open tabs',
   'tab/open': 'Opening a tab',
   'tab/activate': 'Switching tabs',

@@ -1,3 +1,4 @@
+import {attachFile,captions} from './context';
 import { captureSnapshot, getPageText } from "./snapshot";
 import { safeFieldValue } from "../shared/redaction";
 import { resolveTarget, focused, highlight, probe, selectOption } from "./actions";
@@ -5,7 +6,7 @@ import { documentToken } from "./refs";
 import { maskSecrets, settle } from "./observation";
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const supported = [
-    "ping",
+    "attachFile","captions","ping",
     "snapshot",
     "getText",
     "highlight",
@@ -19,6 +20,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!supported.includes(message?.type)) return false;
   void (async () => {
     switch (message.type) {
+      case "attachFile":return attachFile(message);
+      case "captions":return captions();
       case "ping":
         return { documentToken };
       case "snapshot":

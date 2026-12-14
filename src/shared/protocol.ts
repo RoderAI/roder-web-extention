@@ -91,6 +91,8 @@ export interface BridgeSettings {
   token: string;
   autoConnect: boolean;
   controlMode: ControlMode;
+  allowBookmarks:boolean;
+  allowHistory:boolean;
   showPreviews: boolean;
   allowPageInspection: boolean;
   allowNavigation: boolean;
@@ -305,6 +307,11 @@ export type UiCommand =
   | { type: 'setPermission'; origin: string; perms: Partial<SitePermissions> }
   | { type: 'removePermission'; origin: string }
   | { type:'listThreads' }
+  | { type:'listWorkspaces' }
+  | { type:'newThread';workspaceId:string }
+  | { type:'readThread';threadId:string }
+  | { type:'stageFile';tabId:number;file:{name:string;type:string;data:string} }
+  | { type:'takeContext' }
   | { type: 'sendChat'; threadId:string; text: string }
   | { type: 'updateSettings'; settings: Partial<BridgeSettings> };
 
@@ -364,7 +371,10 @@ export type AgentCommand =
   | { type: 'page/scroll'; id?: string; tabId?: number; selector?: string; dx?: number; dy?: number }
   | { type: 'page/select'; id?: string; tabId?: number; selector: string; value: string }
   | { type: 'page/highlight'; id?: string; tabId?: number; selector?: string; text?: string; ref?: string }
-  | { type: 'page/upload'; id?: string; tabId?: number; selector: string; fileRefs: string[] }
+  | { type: 'page/upload'; id?: string; tabId: number; selector: string; fileRef:string }
+  | {type:'page/download';id?:string;tabId?:number;url:string}
+  | {type:'page/captions'|'bookmark/add';id?:string;tabId?:number}
+  | {type:'history/search'|'bookmarks/search';id?:string;query:string}
   | { type: 'page/eval'; id?: string; tabId?: number; expression: string }
   // debug
   | { type: 'debug/attach'; id?: string; tabId?: number }
@@ -443,7 +453,9 @@ export const defaultSettings: BridgeSettings = {
   token: '',
   autoConnect: false,
   controlMode: 'control',
-  showPreviews: true,
+  allowBookmarks:false,
+  allowHistory:false,
+  showPreviews:true,
   allowPageInspection: true,
   allowNavigation: true,
   allowInput: true,

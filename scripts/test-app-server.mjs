@@ -108,6 +108,29 @@ try {
       .catch(() => undefined),
   );
   console.log('side chat delivered');
+  const history = await panel.evaluate(
+    (threadId) => chrome.runtime.sendMessage({ type: 'readThread', threadId }),
+    thread.id,
+  );
+  assert.ok(history.data.some((m) => m.text === 'Hello test'));
+  await panel.getByLabel('New thread').click();
+  await panel.getByLabel('Workspace for new thread').selectOption(workspace.id, { timeout: 4000 });
+  await panel.waitForFunction(
+    (id) =>
+      document.querySelector('[aria-label="Flash thread"]').value !== id || document.querySelector('[role=alert]'),
+    thread.id,
+    { timeout: 5000 },
+  );
+  assert.equal(
+    await panel.locator('[role=alert]').count(),
+    0,
+    await panel
+      .locator('[role=alert]')
+      .first()
+      .textContent({ timeout: 200 })
+      .catch(() => undefined),
+  );
+  console.log('thread history and creation passed');
   socket.close();
 } finally {
   app.kill();
