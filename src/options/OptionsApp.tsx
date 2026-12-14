@@ -1,3 +1,4 @@
+import {BrowserData} from './BrowserData';
 import { Save, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import '../shared/styles.css';
@@ -94,6 +95,7 @@ function OptionsApp() {
             <input type="checkbox" checked={settings.allowRecording} onChange={(event) => patch({ allowRecording: event.target.checked })} />
           </label>
 
+          <BrowserData settings={settings} patch={patch} />
           <p className="small">Security note: privileged actions also require a matching per-site permission below. Use ws://127.0.0.1 or a trusted private network only. Tokens are stored in Chrome local extension storage.</p>
           {error ? <div className="error-text">{error}</div> : null}
           {saved ? <div className="small">Settings saved.</div> : null}

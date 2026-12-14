@@ -8,7 +8,7 @@ const dir = resolve('dist');
 const server = http.createServer((_, res) => {
   res.setHeader('content-type', 'text/html');
   res.end(
-    '<title>Sample</title><h1>Local test</h1><input id="field"><button onclick="document.querySelector(\'h1\').textContent=\'Done\'">Apply</button><select id="choice"><option>One</option><option>Two</option></select>',
+    '<title>Sample</title><h1>Local test</h1><input id="field"><button onclick="document.querySelector(\'h1\').textContent=\'Done\'">Apply</button><select id="choice"><option>One</option><option>Two</option></select><input type="file" id="upload"><video></video>',
   );
 });
 server.listen(0, '127.0.0.1');
@@ -40,6 +40,8 @@ try {
             result: { data: [{ id: 'demo', name: 'Test thread' }] },
           }),
         );
+      if (frame.method === 'thread/read')
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { thread: { turns: [] } } }));
       if (frame.method === 'turn/start') {
         assert.equal(frame.params.threadId, 'demo');
         assert.equal(frame.params.input[0].text, 'Inspect this page');
@@ -97,6 +99,23 @@ try {
   if (process.env.PANEL_SCREENSHOT) await panel.screenshot({ path: process.env.PANEL_SCREENSHOT });
   const { dataUrl } = await call('page/screenshot', { tabId, region: { x: 0, y: 0, width: 100, height: 80 } });
   assert.equal(Buffer.from(dataUrl.split(',')[1], 'base64').readUInt32BE(16), 100);
+  await page.evaluate(() => {
+    const track = document.querySelector('video').addTextTrack('captions');
+    track.mode = 'hidden';
+    track.addCue(new VTTCue(12, 14, 'Sample caption'));
+  });
+  assert.deepEqual((await call('page/captions', { tabId })).cues, ['[12s] Sample caption']);
+  await call('history/search', { query: 'Sample' }, false);
+  await call('bookmarks/search', { query: 'Sample' }, false);
+  await call('page/download', { tabId, url: 'https://example.invalid/file' }, false);
+  await panel
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'sample.txt', mimeType: 'text/plain', buffer: Buffer.from('Example') });
+  await panel.waitForFunction(() => document.querySelector('textarea').value.includes('fileRef '));
+  const fileRef = (await panel.locator('textarea').inputValue()).trim().split(' ').at(-1);
+  await call('page/upload', { tabId, selector: '#upload', fileRef });
+  assert.equal(await page.evaluate(() => document.querySelector('#upload').files[0].text()), 'Example');
+  await call('page/upload', { tabId, selector: '#upload', fileRef }, false);
   await call('page/keypress', { tabId, key: 'Tab' });
   await call('page/scroll', { tabId, dy: 50 });
   const opened = await call('tab/open', { url: 'http://127.0.0.1:' + port });

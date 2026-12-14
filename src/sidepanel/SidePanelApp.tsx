@@ -16,9 +16,11 @@ import '../shared/styles.css';
 import '../shared/activity.css';
 import { StatusBadge } from '../shared/StatusBadge';
 import { ThreadPicker } from '../shared/ThreadPicker';
+import { useThreadChat } from './useThreadChat';
 import { useBridge } from '../shared/useBridge';
 import { PermissionsPanel } from './PermissionsPanel';
 import { RecordingsPanel } from './RecordingsPanel';
+import { StageFile, usePageDraft } from './ContextControls';
 import { DebugPanel } from './DebugPanel';
 
 type Tab = 'chat' | 'permissions' | 'recordings' | 'debug';
@@ -37,7 +39,7 @@ function SidePanelApp() {
   const [threadId, setThreadId] = useState('');
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState(false);
-  const chat = messages.filter((m) => m.threadId === threadId || !m.threadId);
+  const chat = useThreadChat(threadId, messages, state?.status === 'connected');
   const [text, setText] = useState('');
   const [tab, setTab] = useState<Tab>('chat');
   const [showOutputs, setShowOutputs] = useState(false);
@@ -49,6 +51,12 @@ function SidePanelApp() {
   const troubles = state?.troubleshooting ?? [];
   const activeOrigin = originOf(state?.activeTab?.url);
   const controlMode = state?.controlMode;
+  function insertContext(value: string) {
+    setTab('chat');
+    setText((current) => (current ? current + '\n' + value : value));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+  usePageDraft(isConnected, insertContext);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -243,7 +251,8 @@ function SidePanelApp() {
             {chat.map((message) => (
               <article key={message.id} className={`live-message ${message.author}`}>
                 <div className="live-message-meta">
-                  {message.author} · {new Date(message.createdAt).toLocaleTimeString()}
+                  {message.author}
+                  {message.createdAt ? ' · ' + new Date(message.createdAt).toLocaleTimeString() : ''}
                 </div>
                 <div>{message.text}</div>
               </article>
@@ -321,6 +330,9 @@ function SidePanelApp() {
                 >
                   + Tab
                 </button>
+              )}
+              {state.activeTab && controlMode === 'control' && (
+                <StageFile tabId={state.activeTab.id} insert={insertContext} fail={setSendError} />
               )}
               {controlMode ? <span className={`mode-pill ${controlMode}`}>{controlMode}</span> : null}
               <button

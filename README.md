@@ -57,3 +57,20 @@ Run `pnpm test` and `pnpm build`. For browser integration tests run
 Run `pnpm test:server /absolute/path/to/roder-flash` for an isolated loopback
 test of pairing, browser actions, previews, and a thread using the mock model.
 The tests use temporary browser profiles. No signed-in browser is required.
+
+## Browser context in 0.4.0
+
+- Use **+ New** to start a thread in an existing workspace. Choose a recent
+  thread to load its messages. **Ask Roder Flash** in the page context menu
+  opens a draft with the tab ID and any selected text. Sending is separate.
+- For video questions, enable captions or open the YouTube transcript first.
+  Flash can read the loaded subtitles or visible transcript, up to 16,000
+  characters per call.
+- Use the paperclip to select a file up to 10 MiB. The latest file is staged
+  in memory for ten minutes for a single upload in the current document.
+  Switching documents invalidates the reference. A site can start uploading
+  immediately when a file is attached. Enable downloads per site in **Sites**.
+- To enable history or bookmarks, grant the optional Chrome permission in
+  Settings and save. History searches cover seven days. Both searches return
+  up to 20 results and omit URL queries and fragments. Results can contain
+  private titles or paths. Disable the source to revoke access.

@@ -1,3 +1,4 @@
+import type { ChatMessage } from '../shared/protocol';
 import { createId } from '../shared/utils';
 
 type Thread = { id: string; name?: string; preview?: string };
@@ -51,6 +52,39 @@ export class Threads {
         this.reply(id, item.text);
     }
     return true;
+  }
+
+  async workspaces() {
+    const result = await this.request<{ workspaces: { id: string; name: string }[] }>('workspace/list', {});
+    return result.workspaces.map(({ id, name }) => ({ id, label: name || id }));
+  }
+
+  async start(workspaceId: string) {
+    const result = await this.request<{ thread: Thread }>('thread/start', { workspaceId });
+    return result.thread.id;
+  }
+
+  async read(threadId: string) {
+    this.subscribed.add(threadId);
+    type Item = { type: string; id: string; text?: string };
+    const result = await this.request<{ thread?: { turns?: { items: Item[]; startedAt?: number }[] } }>(
+      'thread/read',
+      { threadId, includeTurns: true },
+    );
+    const messages: ChatMessage[] = [];
+    for (const turn of result.thread?.turns?.slice(-50) ?? []) {
+      for (const item of turn.items) {
+        if (!item.text || !['userMessage', 'agentMessage'].includes(item.type)) continue;
+        messages.push({
+          id: item.id,
+          threadId,
+          text: item.text.slice(0, 32000),
+          author: item.type === 'agentMessage' ? 'agent' : 'user',
+          createdAt: turn.startedAt ? turn.startedAt * 1000 : 0,
+        });
+      }
+    }
+    return messages.slice(-100);
   }
 
   async list() {

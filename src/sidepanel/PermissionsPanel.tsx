@@ -8,6 +8,7 @@ const PERM_LABELS: Array<{ key: SitePermission; label: string }> = [
   { key: 'interact', label: 'Interact' },
   { key: 'eval', label: 'Eval' },
   { key: 'debugger', label: 'Debugger' },
+  { key:'download',label:'Download' },
   { key: 'recording', label: 'Recording' },
 ];
 
