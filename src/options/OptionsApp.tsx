@@ -1,6 +1,7 @@
 import { Save, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import '../shared/styles.css';
+import '../shared/activity.css';
 import type { BridgeSettings, ControlMode } from '../shared/types';
 import { defaultSettings } from '../shared/types';
 import { getSettings, sendCommand } from '../shared/extension-client';
@@ -53,9 +54,9 @@ function OptionsApp() {
           <label>
             Control mode
             <select value={settings.controlMode} onChange={(event) => patch({ controlMode: event.target.value as ControlMode })}>
-              <option value="observe">Observe: chat and tab status only</option>
-              <option value="assist">Assist: ask before privileged actions</option>
-              <option value="control">Control: run enabled actions immediately</option>
+              <option value="observe">Observe · read only</option>
+              <option value="assist">Assist · ordinary interactions</option>
+              <option value="control">Control · full access</option>
             </select>
           </label>
 
@@ -69,11 +70,15 @@ function OptionsApp() {
             <input type="checkbox" checked={settings.allowPageInspection} onChange={(event) => patch({ allowPageInspection: event.target.checked })} />
           </label>
           <label className="setting-row toggle">
+            Show visible tab previews in Flash and this panel. Captures include visible page content.
+            <input type="checkbox" checked={settings.showPreviews} onChange={(event) => patch({ showPreviews: event.target.checked })} />
+          </label>
+          <label className="setting-row toggle">
             Allow agent-requested navigation
             <input type="checkbox" checked={settings.allowNavigation} onChange={(event) => patch({ allowNavigation: event.target.checked })} />
           </label>
           <label className="setting-row toggle">
-            Allow clicking, typing, scrolling when mode is Control
+            Allow clicks, typing, and scrolling
             <input type="checkbox" checked={settings.allowInput} onChange={(event) => patch({ allowInput: event.target.checked })} />
           </label>
           <label className="setting-row toggle">
@@ -83,14 +88,6 @@ function OptionsApp() {
           <label className="setting-row toggle">
             Allow debugger attach (console + network capture)
             <input type="checkbox" checked={settings.allowDebugger} onChange={(event) => patch({ allowDebugger: event.target.checked })} />
-          </label>
-          <label className="setting-row toggle">
-            Allow downloads
-            <input type="checkbox" checked={settings.allowDownload} onChange={(event) => patch({ allowDownload: event.target.checked })} />
-          </label>
-          <label className="setting-row toggle">
-            Allow uploads (user-mediated)
-            <input type="checkbox" checked={settings.allowUpload} onChange={(event) => patch({ allowUpload: event.target.checked })} />
           </label>
           <label className="setting-row toggle">
             Allow action-trace recording

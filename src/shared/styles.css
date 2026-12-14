@@ -256,7 +256,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--primary); box-sh
   margin-bottom: 4px;
 }
 
-/* Claude-style composer ------------------------------------------------- */
+/* Thread composer ------------------------------------------------- */
 .composer-bar {
   border-top: 1px solid var(--border);
   background: var(--surface);
@@ -360,16 +360,6 @@ input:focus, textarea:focus, select:focus { border-color: var(--primary); box-sh
 .composer-send:hover:not(:disabled) { background: var(--primary-hover); }
 .composer-send:disabled { background: var(--surface-muted); color: var(--text-secondary); cursor: not-allowed; }
 
-.pending-action {
-  margin: 0;
-  padding: 10px 12px;
-  border-top: 1px solid var(--warning);
-  background: var(--warning-soft);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 
 .empty-state {
   margin: auto;
@@ -396,7 +386,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--primary); box-sh
   font-weight: 500;
 }
 .tab-btn:hover { background: var(--surface-subtle); }
-.tab-btn.active { background: var(--primary-soft); color: var(--primary); border-color: transparent; }
+
 
 .scroll-panel { padding: 12px; overflow: auto; }
 .panel-section { display: grid; gap: 10px; }

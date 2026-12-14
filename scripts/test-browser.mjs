@@ -1,0 +1,118 @@
+import { chromium } from 'playwright';
+import { WebSocketServer } from 'ws';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { resolve } from 'node:path';
+const dir = resolve('dist');
+const server = http.createServer((_, res) => {
+  res.setHeader('content-type', 'text/html');
+  res.end(
+    '<title>Sample</title><h1>Local test</h1><input id="field"><button onclick="document.querySelector(\'h1\').textContent=\'Done\'">Apply</button><select id="choice"><option>One</option><option>Two</option></select>',
+  );
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const port = server.address().port;
+const wss = new WebSocketServer({ server });
+const browser = await chromium.launchPersistentContext('', {
+  channel: 'chromium',
+  headless: true,
+  args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
+});
+try {
+  const worker = browser.serviceWorkers()[0] ?? (await browser.waitForEvent('serviceworker'));
+  const ext = new URL(worker.url()).host;
+  const page = browser.pages()[0];
+  await page.goto('http://127.0.0.1:' + port);
+  const panel = await browser.newPage();
+  await panel.setViewportSize({ width: 360, height: 700 });
+  await panel.goto('chrome-extension://' + ext + '/sidepanel.html');
+  const connected = once(wss, 'connection');
+  wss.on('connection', (socket) =>
+    socket.on('message', (data) => {
+      const frame = JSON.parse(data);
+      if (frame.method === 'thread/list')
+        socket.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: frame.id,
+            result: { data: [{ id: 'demo', name: 'Test thread' }] },
+          }),
+        );
+      if (frame.method === 'turn/start') {
+        assert.equal(frame.params.threadId, 'demo');
+        assert.equal(frame.params.input[0].text, 'Inspect this page');
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: {} }));
+        socket.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'item/completed',
+            params: { threadId: 'demo', event: { item: { type: 'agentMessage', text: 'Here is the result' } } },
+          }),
+        );
+      }
+    }),
+  );
+  await panel.evaluate(
+    (endpoint) => chrome.runtime.sendMessage({ type: 'connect', settings: { endpoint, token: 'local-test' } }),
+    'ws://127.0.0.1:' + port,
+  );
+  const [socket] = await connected;
+  await page.bringToFront();
+  let seq = 0;
+  function call(type, args = {}, ok = true) {
+    const id = 'test' + ++seq;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(Error('timeout ' + type)), 6000);
+      const receive = (raw) => {
+        const msg = JSON.parse(raw);
+        if (msg.type !== 'command/result' || msg.id !== id) return;
+        clearTimeout(timeout);
+        socket.off('message', receive);
+        console.log(type, msg.ok, msg.error ?? '', msg.result?.preview?.length);
+        if (msg.ok !== ok) reject(Error(msg.error ?? type));
+        else resolve(msg.result);
+      };
+      socket.on('message', receive);
+      socket.send(JSON.stringify({ type, id, ...args }));
+    });
+  }
+  const { tabs } = await call('tabs/list');
+  const tabId = tabs.find((t) => t.title === 'Sample').id;
+  const snap = await call('page/snapshot', { tabId });
+  assert.match(snap.preview, /^data:image\/jpeg;base64,/);
+  assert.ok(snap.snapshot.controls.length >= 3);
+  await call('page/type', { tabId, selector: '#field', text: 'Pasta' });
+  assert.equal((await call('page/getText', { tabId, selector: '#field' })).text, 'Pasta');
+  await call('page/select', { tabId, selector: '#choice', value: 'Two' });
+  const clicked = await call('page/click', { tabId, text: 'Apply' });
+  assert.match(clicked.observation.text, /Done/);
+  await panel.locator('.browser-activity img').waitFor({ timeout: 3000 });
+  await panel.getByLabel('Flash thread').selectOption('demo');
+  await panel.getByPlaceholder('Message Roder…').fill('Inspect this page');
+  await panel.getByLabel('Send message').click();
+  await panel.getByText('Here is the result').waitFor({ timeout: 3000 });
+  assert.equal(await panel.getByText('Inspect this page', { exact: true }).count(), 1);
+  if (process.env.PANEL_SCREENSHOT) await panel.screenshot({ path: process.env.PANEL_SCREENSHOT });
+  const { dataUrl } = await call('page/screenshot', { tabId, region: { x: 0, y: 0, width: 100, height: 80 } });
+  assert.equal(Buffer.from(dataUrl.split(',')[1], 'base64').readUInt32BE(16), 100);
+  await call('page/keypress', { tabId, key: 'Tab' });
+  await call('page/scroll', { tabId, dy: 50 });
+  const opened = await call('tab/open', { url: 'http://127.0.0.1:' + port });
+  assert.ok(opened.preview);
+  await call('tab/close', { tabId: opened.tabId });
+  await call('tab/activate', { tabId });
+  await panel.evaluate(() =>
+    chrome.runtime.sendMessage({ type: 'updateSettings', settings: { showPreviews: false } }),
+  );
+  assert.equal((await call('page/snapshot', { tabId })).preview, undefined);
+  await call('session/mode', { mode: 'observe' });
+  await call('page/click', { tabId, text: 'Apply' }, false);
+  await panel.bringToFront();
+  await call('page/screenshot', { tabId }, false);
+} finally {
+  await browser.close();
+  wss.close();
+  server.close();
+}

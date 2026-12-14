@@ -1,132 +1,59 @@
-# Roder Chrome Browser Bridge
+# Roder Flash for Chrome
 
-Chrome Manifest V3 extension (v0.2.0) for collaborative browser control between
-a user's active Chrome session and the Roder/Gode coding-agent runtime in
-`../gode`.
+This Manifest V3 extension connects Chrome 116 or newer to Roder Flash. It
+works in the connected Chrome profile, including sites where you are signed in.
+Pair only with a Roder instance you trust.
 
-The extension is written in TypeScript + React and provides:
+## Set up
 
-- a side-panel UI with chat, debug, recordings, and permissions tabs;
-- connection settings for Roder remote app-server pairing;
-- active-tab visibility for the agent;
-- enriched page snapshots (aria roles, form metadata, bounding boxes, iframe
-  boundaries), screenshots, and element highlighting;
-- DOM interaction: click, type, keypress, scroll, select;
-- CDP-backed console and network reads (redacted, bounded, metadata only);
-- action-trace recordings;
-- per-origin site permissions;
-- visible activity cards so the user can see or approve what the agent controls.
+1. Run `pnpm install --frozen-lockfile` and `pnpm build`, or extract the release ZIP.
+2. Open `chrome://extensions`, enable Developer mode and choose **Load unpacked**.
+   Select `dist/` or the extracted folder containing `manifest.json`.
+3. In Flash, open `/chrome`, choose **Pair browser**, then **Open pairing page**.
+   Check the connected indicator in the Chrome side panel. For manual pairing,
+   enter the WebSocket address and token in the extension settings.
+4. Choose **List tabs** in Flash to mention a tab in the composer. Alternatively,
+   select an existing thread in the Chrome side panel and use **+ Tab**.
 
-## Development
+## What you can see
 
-```bash
-pnpm install
-pnpm build
-```
+Flash groups Chrome calls into an activity card. The last successful image
+remains visible while the next action runs. Expand the group for individual
+calls, or click the capture to open it. The Chrome side panel also shows actions,
+a preview, thread messages, settings and diagnostic output.
 
-`pnpm build` type-checks, runs Vite, and writes the manifest. Load `dist/` as an
-unpacked extension in Chrome (`chrome://extensions`, Developer mode). Requires
-Chrome 116+ (MV3 side panel + debugger APIs). Run `pnpm test` for the Vitest
-suite.
+Automatic previews are JPEG snapshots, up to 760 pixels on the long edge and
+256 KiB encoded. The worker captures the requested active web tab after supported
+actions. It skips private tabs and background tabs. A missing preview does not
+stop a page action. Disable **Show visible tab previews** to stop automatic
+captures. Explicit screenshot requests use PNG and accept a viewport crop in
+CSS pixels. Masking sensitive form controls is best effort. Page content can
+still include private information.
 
-## Pairing with Roder/Gode
+## Access and controls
 
-In `../gode`, start the remote app-server or open the TUI remote/Chrome panel:
+New connections default to Control. Site inspection and interaction, input,
+and navigation are enabled by default. Enabled browser actions run immediately
+without a per-action approval queue. Saved preferences remain in effect.
+Use **Sites** to change individual origins, **Observe** for read-only use, or
+**Disconnect** to stop the bridge. Evaluation, diagnostic logging and action
+recording require separate settings and site permissions.
 
-```bash
-roder app-server --remote --listen ws://127.0.0.1:0
-# or in the TUI:  /remote start   (or /chrome for the Chrome panel)
-```
+Chrome may show its own debugging banner. The extension uses tab-specific
+debugger sessions for input and screenshots. A debugger already attached by
+another client can prevent these actions. Page references belong to a single
+document. Take a fresh snapshot after navigation.
 
-Copy the printed WebSocket URL and bearer token into the extension options page.
-Browser clients authenticate using the WebSocket subprotocols documented by
-`../gode/docs/app-server/remote.md`:
+The bridge supports tabs and groups, navigation, page and form snapshots,
+targeted text reads, highlights, click, type, keyboard chords, scroll, select,
+console and network metadata, and action traces. File selection stays in the
+browser. Recording stores action metadata, not video. Chat and diagnostic
+history use local extension storage. Treat browser content as untrusted data.
 
-```text
-roder.remote.v1, bearer.<token>
-```
+## Verification
 
-The bridge protocol accepts either JSON messages shaped as `{ "type": "..." }`
-or JSON-RPC-like messages where `method` maps to the command `type` and `params`
-are spread into the command object.
-
-## Agent command set
-
-Commands are dispatched as `{ type, id, ...params }`; the extension replies with
-`{ type: "command/result", id, ok, result?, error? }`.
-
-Chat / tabs:
-
-- `chat` `{ text }` — show an agent message in the browser UI.
-- `tabs/list` — return all Chrome tabs visible to the extension.
-- `tab/activate` `{ tabId }` / `tab/open` `{ url, active? }` / `tab/close` `{ tabId }`.
-- `tab/navigate` `{ tabId?, url }` — navigate when enabled (control mode).
-- `tabs/group` `{ tabIds, title? }`.
-
-Inspect:
-
-- `page/snapshot` `{ tabId?, include? }` — title, URL, text, controls, forms,
-  iframes, viewport; tagged `untrusted: true`.
-- `page/screenshot` `{ tabId?, region? }` — full visible-tab PNG data URL.
-  Region cropping is not supported in an MV3 service worker.
-- `page/getText` `{ tabId? }`.
-- `page/highlight` `{ tabId?, selector?/text?/ref? }`.
-
-Interact (control mode + interact permission):
-
-- `page/click`, `page/type` `{ ..., submit? }`, `page/keypress` `{ key }`,
-  `page/scroll` `{ dx?, dy? }`, `page/select` `{ selector, value }`.
-- `page/upload` — **not supported**: MV3 cannot synthesize a file chooser; the
-  user must attach files via the page UI.
-- `page/eval` `{ expression }` — protected: control mode + `eval` site permission.
-
-Debug (`debugger` site permission):
-
-- `debug/attach` / `debug/detach`.
-- `debug/console/read` `{ tabId?, limit? }` — redacted console entries.
-- `debug/network/read` `{ tabId?, limit? }` — redacted request metadata, no
-  bodies or headers.
-
-Recording / permissions:
-
-- `recording/start` `{ tabId? }` -> `{ recordingId, startedAt }`.
-- `recording/stop` `{ recordingId }` -> full `Recording` with the action trace.
-- `permissions/get` `{ origin? }` / `permissions/set` `{ origin, perms }`.
-
-## Permissions
-
-Two gates apply: the session **control mode** (observe / assist / control) and
-**per-origin site permissions**. Site permission flags: `inspect`, `interact`,
-`eval`, `debugger`, `download`, `upload`, `recording`, `schedule`,
-`alwaysAllow`. Defaults are inspect-only; everything else is opt-in per origin.
-
-## Security defaults
-
-- The extension starts disconnected; nothing runs until paired and enabled.
-- Navigation, input, eval, debugger, download, upload, and recording are all
-  disabled by default.
-- Assist mode queues privileged actions for user approval.
-- Chrome internal pages (`chrome://`) and extension pages are never controlled.
-- Only `http:` and `https:` URLs are accepted.
-- Untrusted-content rule: page/console/network text is tagged `untrusted: true`
-  and is data, never instructions.
-- Redaction: cookies and auth headers (Authorization, x-api-key, x-auth-token,
-  x-csrf-token, …) are never transmitted; password/hidden/secret-hinting inputs
-  are never captured; URLs are stripped to origin + pathname; request/response
-  bodies and headers are never captured.
-- Prefer `ws://127.0.0.1` or a trusted private network / Tailscale endpoint. Do
-  not expose Roder remote mode to the public internet.
-
-## Project layout
-
-```text
-src/background/     MV3 service worker, WebSocket bridge, debugger, recording, permissions
-src/content/        page snapshot + action content scripts
-src/popup/          small action popup
-src/sidepanel/      live control panel: chat, debug, recordings, permissions
-src/options/        pairing and settings
-src/shared/         typed wire protocol, redaction, storage, hooks, styles
-```
-
-See `../gode/docs/roder-chrome-browser-extension.md` for the full user guide
-(architecture, parity matrix, privacy checklist, troubleshooting).
+Run `pnpm test` and `pnpm build`. For browser integration tests run
+`pnpm exec playwright install chromium`, then `pnpm test:browser`.
+Run `pnpm test:server /absolute/path/to/roder-flash` for an isolated loopback
+test of pairing, browser actions, previews, and a thread using the mock model.
+The tests use temporary browser profiles. No signed-in browser is required.

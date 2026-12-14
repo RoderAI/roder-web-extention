@@ -4,8 +4,8 @@
 // Roder Chrome bridge service worker — the central dispatcher.
 //
 // Responsibilities:
-//  - Own the WebSocket connection to the Roder app-server (gode).
-//  - Parse inbound gode->ext commands and route them to handlers.
+//  - Own the WebSocket connection to the Roder app-server.
+//  - Parse inbound Roder->ext commands and route them to handlers.
 //  - Gate every privileged command on (control mode AND per-origin permission).
 //  - Maintain bridge state, chat, outputs, debugger buffers, recordings.
 //  - Respond to React UI messages.
@@ -33,44 +33,36 @@ import { loadChat, loadOutputs, loadSettings, saveChat, saveOutputs, saveSetting
 import { createId, isExtensionPage, now, safeUrl, tokenPreview } from '../shared/utils';
 import * as perms from './permissions';
 import * as dbg from './debugger';
+import { Threads } from './threads';
+import { stripUrl } from '../shared/redaction';
+import {actionLabel} from './activity';
+import { bindCommand, executeBound } from './execution';
+import { content as sendContentMessage } from './page';
+import { screenshot } from './input';
+
 import * as rec from './recording';
+import {summarizeTab, listTabs, addTabToRoderGroup} from './tabs';
+
+const running = new Map<string,AbortController>();
+function cancelCommands() {
+  for (const controller of running.values()) controller.abort();
+  running.clear();
+  for (const tabId of dbg.attachedTabs()) void dbg.detach(tabId).catch(()=>undefined);
+  for (const recording of rec.listRecordings()) if (!recording.stoppedAt) rec.stopRecording(recording.id);
+  state = {...state,preview:undefined,lastAgentActivity:undefined,debuggerTabs:[]};
+}
+
 
 let settings: BridgeSettings;
 let state: BridgeState;
 let chat: ChatMessage[] = [];
 let outputs: OutputEvent[] = [];
 let socket: WebSocket | null = null;
+let threads: Threads | undefined;
 let reconnectTimer: number | undefined;
-const pendingActivities = new Map<string, AgentCommand>();
+
 const troubleshooting = new Map<TroubleshootingKind, { message: string; at: number }>();
 
-// Tabs opened through the bridge are collected into a single reusable Chrome tab
-// group named "Roder" (per window) so the user can see, collapse, or close
-// everything Roder opened at a glance.
-const RODER_TAB_GROUP_TITLE = 'Roder';
-
-async function addTabToRoderGroup(
-  tabId: number | undefined,
-  windowId: number | undefined,
-): Promise<number | undefined> {
-  if (tabId === undefined || !chrome.tabGroups || !chrome.tabs.group) return undefined;
-  try {
-    const query: chrome.tabGroups.QueryInfo = { title: RODER_TAB_GROUP_TITLE };
-    if (windowId !== undefined) query.windowId = windowId;
-    const tabIds: [number] = [tabId];
-    const existing = await chrome.tabGroups.query(query);
-    if (existing.length > 0) {
-      return await chrome.tabs.group({ tabIds, groupId: existing[0].id });
-    }
-    const groupId = await chrome.tabs.group({ tabIds });
-    await chrome.tabGroups.update(groupId, { title: RODER_TAB_GROUP_TITLE, color: 'blue' });
-    return groupId;
-  } catch {
-    return undefined;
-  }
-}
-
-// -----------------------------------------------------------------------------
 // Init
 // -----------------------------------------------------------------------------
 
@@ -134,7 +126,8 @@ function syncDebuggerTabs(): void {
 function publishState(): void {
   const event: BridgeEvent = { type: 'state', state };
   void chrome.runtime.sendMessage(event).catch(() => undefined);
-  sendToAgent(event);
+  const {preview: _, ...publicState} = state;
+  sendToAgent({type:'state',state:publicState});
 }
 
 function setStatus(status: BridgeState['status'], lastError?: string): void {
@@ -161,24 +154,6 @@ async function getActiveTab(): Promise<BrowserTabSummary | undefined> {
   return summarizeTab(tab);
 }
 
-function summarizeTab(tab?: chrome.tabs.Tab): BrowserTabSummary | undefined {
-  if (!tab?.id) return undefined;
-  return {
-    id: tab.id,
-    windowId: tab.windowId,
-    title: tab.title,
-    url: tab.url,
-    favIconUrl: tab.favIconUrl,
-    active: Boolean(tab.active),
-    groupId: tab.groupId,
-  };
-}
-
-async function listTabs(): Promise<BrowserTabSummary[]> {
-  const tabs = await chrome.tabs.query({});
-  return tabs.map(summarizeTab).filter(Boolean) as BrowserTabSummary[];
-}
-
 async function publishActiveTab(): Promise<void> {
   const tab = await getActiveTab();
   state = { ...state, activeTab: tab };
@@ -198,7 +173,7 @@ async function resolveTab(tabId?: number): Promise<BrowserTabSummary> {
     setTroubleshooting('no-active-tab', 'No active tab is available.');
     throw new Error('No active tab is available.');
   }
-  if (isExtensionPage(tab.url)) throw new Error('Chrome internal and extension pages cannot be controlled.');
+  if (!tab.url || !safeUrl(tab.url) || isExtensionPage(tab.url)) throw new Error('Chrome internal and extension pages cannot be controlled.');
   return tab;
 }
 
@@ -215,39 +190,51 @@ function connect(): void {
 
   try {
     setStatus('connecting');
+    cancelCommands();
     socket?.close();
-    socket = new WebSocket(settings.endpoint, ['roder.remote.v1', `bearer.${settings.token}`]);
+    const current = socket = new WebSocket(settings.endpoint, ['roder.remote.v1', `bearer.${settings.token}`]);
 
-    socket.addEventListener('open', () => {
+    const rpc = threads = new Threads(current,(id,text)=>void addChat('agent',text,id));
+    current.addEventListener('close',()=>{rpc.close(); if(threads===rpc) threads=undefined;});
+    current.addEventListener('open', () => {
+      if (current !== socket) return;
+      const heartbeat = setInterval(() => {
+        if (current.readyState === WebSocket.OPEN) current.send(JSON.stringify({type:'ping'}));
+      },20000);
+      current.addEventListener('close',() => clearInterval(heartbeat),{once:true});
       state = { ...state, status: 'connected', connectedAt: now(), lastError: undefined };
       setTroubleshooting('extension-not-connected', null);
+      sendToAgent(makeHello(chrome.runtime.getManifest().version, capabilities()));
       publishState();
       addOutput('connection', 'Connected to Roder', settings.endpoint);
-      sendToAgent(makeHello(chrome.runtime.getManifest().version, capabilities()));
       void listTabs().then((tabs) => sendToAgent({ type: 'tabs/list', tabs }));
     });
 
-    socket.addEventListener('message', (event) => handleAgentMessage(event.data));
+    socket.addEventListener('message', (event) => { if (current === socket && !rpc.handle(event.data)) handleAgentMessage(event.data); });
     socket.addEventListener('close', () => {
+      if (current !== socket) return;
+      cancelCommands();
       socket = null;
       setStatus('disconnected');
       addOutput('connection', 'Disconnected from Roder', settings.endpoint);
       if (settings.autoConnect) scheduleReconnect();
     });
-    socket.addEventListener('error', () =>
-      setStatus('error', 'WebSocket connection failed. Check the /remote pairing URL and token.'),
-    );
+    current.addEventListener('error', () => {
+      if (current === socket) setStatus('error', 'WebSocket connection failed. Check the pairing URL and token.');
+    });
   } catch (error) {
     setStatus('error', error instanceof Error ? error.message : String(error));
   }
 }
 
 function disconnect(): void {
+  cancelCommands();
   clearReconnect();
   settings = { ...settings, autoConnect: false };
   void saveSettings(settings);
   socket?.close();
   socket = null;
+  state = {...state,preview:undefined,lastAgentActivity:undefined};
   setStatus('disconnected');
   addOutput('connection', 'Disconnected by user', settings.endpoint);
 }
@@ -263,18 +250,22 @@ function scheduleReconnect(): void {
 }
 
 function capabilities(): string[] {
-  const caps: string[] = [CAPABILITIES.chat, CAPABILITIES.tabsList, CAPABILITIES.tabActivate, CAPABILITIES.tabOpen, CAPABILITIES.tabClose, CAPABILITIES.tabsGroup, CAPABILITIES.permissions];
+  const caps: string[] = [CAPABILITIES.chat, CAPABILITIES.tabsList,CAPABILITIES.permissions];
+  if(settings.controlMode !== 'observe') {
+    caps.push(CAPABILITIES.tabActivate,CAPABILITIES.tabClose,CAPABILITIES.tabsGroup);
+    if(settings.allowNavigation) caps.push(CAPABILITIES.tabOpen);
+  }
   if (settings.allowPageInspection) {
     caps.push(CAPABILITIES.pageSnapshot, CAPABILITIES.pageScreenshot, CAPABILITIES.pageGetText, CAPABILITIES.pageHighlight);
   }
-  if (settings.allowNavigation) caps.push(CAPABILITIES.tabNavigate);
-  if (settings.allowInput && settings.controlMode === 'control') {
+  if (settings.allowNavigation && settings.controlMode === 'control') caps.push(CAPABILITIES.tabNavigate);
+  if (settings.allowInput && settings.controlMode !== 'observe') {
     caps.push(CAPABILITIES.pageClick, CAPABILITIES.pageType, CAPABILITIES.pageKeypress, CAPABILITIES.pageScroll, CAPABILITIES.pageSelect);
   }
   if (settings.allowEval && settings.controlMode === 'control') caps.push(CAPABILITIES.pageEval);
   if (settings.allowDebugger) caps.push(CAPABILITIES.debug);
   if (settings.allowRecording) caps.push(CAPABILITIES.recording);
-  if (settings.allowUpload) caps.push(CAPABILITIES.pageUpload);
+
   return caps;
 }
 
@@ -283,12 +274,13 @@ function sendToAgent(event: BridgeEvent | Record<string, unknown>): void {
 }
 
 function sendAgentResult(id: string | undefined, result: unknown, error?: string): void {
-  if (!id) return;
+  if (!id || !running.has(id)) return;
+  updateActivity(id,error ? 'failed' : 'completed');
   sendToAgent({ type: 'command/result', id, ok: !error, result, error });
   addOutput(
     error ? 'error' : 'command',
     error ? `Command failed: ${id}` : `Command result: ${id}`,
-    error ?? JSON.stringify(result).slice(0, 600),
+    error,
   );
 }
 
@@ -302,64 +294,77 @@ function handleAgentMessage(raw: unknown): void {
     addOutput('error', 'Could not parse agent command', typeof raw === 'string' ? raw.slice(0, 200) : 'non-string payload');
     return;
   }
-  addOutput('command', `Agent command: ${command.type}`, JSON.stringify(command).slice(0, 900));
-  void runAgentCommand(command);
+  addOutput('command', `Agent command: ${command.type}`, undefined);
+  const label = actionLabel(command.type);
+  if (label) {
+    const activity: AgentActivity = { id:command.id ?? createId('activity'), label, kind:command.type,
+      createdAt:now(), status:'running', tabId:'tabId' in command ? command.tabId : undefined };
+    state = {...state,lastAgentActivity:activity,preview:undefined};
+    publishState();
+    addOutput('activity',label,undefined,'running',activity.id);
+  }
+  if (command.type === 'command/cancel') {
+    running.get(command.targetId)?.abort();
+    return;
+  }
+  const controller = new AbortController();
+  if (command.id) running.set(command.id,controller);
+  void runAgentCommand(command).finally(() => {
+    if (command.id && running.get(command.id) === controller) running.delete(command.id);
+  });
 }
 
-/**
- * Gate a privileged command on (mode AND per-origin permission). If allowed:
- * - control mode -> execute immediately
- * - assist mode  -> queue for user approval
- * - the origin's `alwaysAllow` flag bypasses queuing even in assist mode.
- */
 async function gate(
   command: AgentCommand,
   label: string,
-  opts: { modeAllowed: boolean; sitePerm: SitePermission; tabUrl?: string; needsControl?: boolean },
+  opts: { modeAllowed: boolean; sitePerm: SitePermission; tab: BrowserTabSummary },
 ): Promise<void> {
   if (!opts.modeAllowed) {
     setTroubleshooting('permission-denied', `${label} is disabled by current settings/mode.`);
     throw new Error(`${label} is not allowed by current settings.`);
   }
-  const granted = await perms.checkPermission(opts.tabUrl, opts.sitePerm);
+  const granted = await perms.checkPermission(opts.tab.url, opts.sitePerm);
   if (!granted) {
     setTroubleshooting('permission-denied', `${label}: origin lacks "${opts.sitePerm}" permission.`);
     throw new Error(`${label} is not permitted for this site (missing "${opts.sitePerm}" permission).`);
   }
   setTroubleshooting('permission-denied', null);
 
-  const alwaysAllow = !(await perms.requiresApproval(opts.tabUrl));
-  const immediate = settings.controlMode === 'control' || alwaysAllow;
-
-  const activity: AgentActivity = {
-    id: createId('activity'),
-    kind: command.type,
-    label,
-    tabId: 'tabId' in command ? command.tabId : undefined,
-    createdAt: now(),
-    status: immediate ? 'running' : 'pending',
-  };
-  state = { ...state, lastAgentActivity: activity };
-  sendToAgent({ type: 'activity', activity });
-  addOutput('activity', activity.label, `${activity.kind}${activity.tabId ? ` · tab ${activity.tabId}` : ''}`, activity.status, activity.id);
-  publishState();
-
-  if (!immediate) {
-    pendingActivities.set(activity.id, command);
-    return;
-  }
-  await executePrivileged(command, activity.id);
+  const signal = command.id ? running.get(command.id)?.signal : undefined;
+  if (command.id && !signal) throw new Error('Disconnected');
+  signal?.throwIfAborted();
+  const bound = await bindCommand(command,opts.tab.id,opts.sitePerm);
+  if (bound.origin !== perms.originOf(opts.tab.url)) throw new Error('Target origin changed');
+  const result = await executeBound(bound, () => settings, signal);
+  signal?.throwIfAborted();
+  rec.recordAction(command.type, bound.tabId, {commandId:command.id});
+  if (command.type === 'debug/attach') syncDebuggerTabs();
+  const tab = await resolveTab(bound.tabId).catch(() => undefined);
+  const image = tab && command.type !== 'debug/attach' ? await preview(tab,command.id).catch(()=>undefined) : undefined;
+  sendAgentResult(command.id, {...(result as object),preview:image});
 }
 
 async function runAgentCommand(command: AgentCommand): Promise<void> {
   try {
-    const commandType = (command as { type: string }).type;
+    const commandType = command.type;
     if (commandType.startsWith('desktop/')) {
       addOutput('connection', 'Roder Desktop bridge', commandType);
       return;
     }
 
+    if (settings.controlMode === 'observe' && ['tab/activate','tab/close','tab/open','tabs/group','debug/attach','permissions/set'].includes(command.type)) throw new Error('Browser is read only.');
     switch (command.type) {
+      case 'session/mode':
+        if (!['control','assist','observe'].includes(command.mode)) throw new Error('Unknown browser mode');
+        settings = {...settings, controlMode:command.mode};
+        state = {...state,controlMode:command.mode};
+        sendToAgent(makeHello(chrome.runtime.getManifest().version,capabilities()));
+        publishState();
+        sendAgentResult(command.id,{mode:command.mode});
+        return;
+      case 'browsers/list':
+        sendAgentResult(command.id,{browsers:[{name:'Chrome',id:chrome.runtime.id,kind:'chrome',version:chrome.runtime.getManifest().version}]});
+        return;
       // ---- chat ----
       case 'chat':
         await addChat('agent', command.text);
@@ -371,20 +376,24 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
         sendAgentResult(command.id, { tabs: await listTabs() });
         return;
       case 'tab/activate':
+        await resolveTab(command.tabId);
         await chrome.tabs.update(command.tabId, { active: true });
         rec.recordAction('tab/activate', command.tabId, { tabId: command.tabId });
-        sendAgentResult(command.id, { tabId: command.tabId });
+        sendAgentResult(command.id, { tabId: command.tabId,preview:await preview(await resolveTab(command.tabId),command.id) });
         return;
       case 'tab/open': {
         const url = safeUrl(command.url);
         if (!url) throw new Error('Only http(s) URLs can be opened.');
+        if (!settings.allowNavigation || !await perms.checkPermission(url,'interact')) throw new Error('Opening this site is disabled.');
         const tab = await chrome.tabs.create({ url, active: command.active ?? true });
         const groupId = await addTabToRoderGroup(tab.id, tab.windowId);
-        rec.recordAction('tab/open', tab.id, { url, groupId });
-        sendAgentResult(command.id, { tabId: tab.id, url, groupId });
+        rec.recordAction('tab/open', tab.id, { url:stripUrl(url), groupId });
+        const image = tab.id && tab.active ? await openedPreview(tab.id,command.id) : undefined;
+        sendAgentResult(command.id, { tabId: tab.id, url:stripUrl(url), groupId,preview:image });
         return;
       }
       case 'tab/close':
+        await resolveTab(command.tabId);
         await chrome.tabs.remove(command.tabId);
         rec.recordAction('tab/close', command.tabId, { tabId: command.tabId });
         sendAgentResult(command.id, { closed: command.tabId });
@@ -392,6 +401,7 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
       case 'tabs/group': {
         if (!command.tabIds?.length) throw new Error('tabs/group requires at least one tabId.');
         const tabIds = command.tabIds as [number, ...number[]];
+        await Promise.all(tabIds.map(id=>resolveTab(id)));
         const groupId = await chrome.tabs.group({ tabIds });
         if (command.title && chrome.tabGroups) {
           await chrome.tabGroups.update(groupId, { title: command.title });
@@ -404,7 +414,7 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
       // ---- navigation (privileged) ----
       case 'tab/navigate': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Navigate tab', { modeAllowed: settings.allowNavigation, sitePerm: 'interact', tabUrl: tab.url });
+        await gate(command, 'Navigate tab', { modeAllowed: settings.allowNavigation && settings.controlMode === "control", sitePerm: 'interact', tab });
         return;
       }
 
@@ -413,60 +423,58 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
         const tab = await resolveTab(command.tabId);
         await ensureInspectAllowed(tab.url);
         const snapshot = await sendContentMessage(tab.id, { type: 'snapshot', include: command.include });
-        sendToAgent({ type: 'page/snapshot', tab, snapshot: snapshot.snapshot });
+
         addOutput('snapshot', `Snapshot: ${tab.title ?? tab.url ?? 'tab'}`, `${snapshot.snapshot.controls?.length ?? 0} controls · ${snapshot.snapshot.text?.length ?? 0} chars`);
-        sendAgentResult(command.id, snapshot);
+        sendAgentResult(command.id, {...snapshot,tabId:tab.id,preview:await preview(tab,command.id)});
         return;
       }
       case 'page/getText': {
         const tab = await resolveTab(command.tabId);
         await ensureInspectAllowed(tab.url);
-        const response = await sendContentMessage(tab.id, { type: 'getText' });
-        sendAgentResult(command.id, { text: response.text, untrusted: true });
+        const response = await sendContentMessage(tab.id, { ...command, type: 'getText' });
+        sendAgentResult(command.id, { text: response.text, untrusted: true, tabId:tab.id, preview:await preview(tab,command.id) });
         return;
       }
       case 'page/screenshot': {
         const tab = await resolveTab(command.tabId);
         await ensureInspectAllowed(tab.url);
-        const dataUrl = await captureScreenshot(tab.windowId, command.region);
-        addOutput('screenshot', `Screenshot: ${tab.title ?? tab.url ?? 'tab'}`, command.region ? 'full capture (region crop unsupported in MV3 SW)' : 'full capture');
-        sendAgentResult(command.id, {
-          dataUrl,
-          untrusted: true,
-          note: command.region ? 'Region cropping is not supported in an MV3 service worker (no DOM canvas); full visible-tab capture returned.' : undefined,
-        });
+        const result = await capture(tab,false,command.id,command.region);
+        if (settings.showPreviews && state.lastAgentActivity?.id === command.id) {
+          state = {...state,preview:typeof result.dataUrl === 'string' ? result.dataUrl : undefined};
+        }
+        sendAgentResult(command.id, {...result, tabId:tab.id});
         return;
       }
 
       // ---- interact (privileged) ----
       case 'page/highlight': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Highlight element', { modeAllowed: settings.allowPageInspection, sitePerm: 'inspect', tabUrl: tab.url });
+        await gate(command, 'Highlight element', { modeAllowed: settings.allowPageInspection, sitePerm: 'inspect', tab });
         return;
       }
       case 'page/click': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Click element', { modeAllowed: settings.allowInput && settings.controlMode === 'control', sitePerm: 'interact', tabUrl: tab.url });
+        await gate(command, 'Click element', { modeAllowed: settings.allowInput && settings.controlMode !== 'observe', sitePerm: 'interact', tab });
         return;
       }
       case 'page/type': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Type into element', { modeAllowed: settings.allowInput && settings.controlMode === 'control', sitePerm: 'interact', tabUrl: tab.url });
+        await gate(command, 'Type into element', { modeAllowed: settings.allowInput && settings.controlMode !== 'observe', sitePerm: 'interact', tab });
         return;
       }
       case 'page/keypress': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Send keypress', { modeAllowed: settings.allowInput && settings.controlMode === 'control', sitePerm: 'interact', tabUrl: tab.url });
+        await gate(command, 'Send keypress', { modeAllowed: settings.allowInput && settings.controlMode !== 'observe', sitePerm: 'interact', tab });
         return;
       }
       case 'page/scroll': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Scroll page', { modeAllowed: settings.allowInput && settings.controlMode === 'control', sitePerm: 'interact', tabUrl: tab.url });
+        await gate(command, 'Scroll page', { modeAllowed: settings.allowInput && settings.controlMode !== 'observe', sitePerm: 'interact', tab });
         return;
       }
       case 'page/select': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Select option', { modeAllowed: settings.allowInput && settings.controlMode === 'control', sitePerm: 'interact', tabUrl: tab.url });
+        await gate(command, 'Select option', { modeAllowed: settings.allowInput && settings.controlMode !== 'observe', sitePerm: 'interact', tab });
         return;
       }
       case 'page/upload': {
@@ -476,14 +484,14 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
       }
       case 'page/eval': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Evaluate script', { modeAllowed: settings.allowEval && settings.controlMode === 'control', sitePerm: 'eval', tabUrl: tab.url });
+        await gate(command, 'Evaluate script', { modeAllowed: settings.allowEval && settings.controlMode === 'control', sitePerm: 'eval', tab });
         return;
       }
 
       // ---- debug ----
       case 'debug/attach': {
         const tab = await resolveTab(command.tabId);
-        await gate(command, 'Attach debugger', { modeAllowed: settings.allowDebugger, sitePerm: 'debugger', tabUrl: tab.url });
+        await gate(command, 'Attach debugger', { modeAllowed: settings.allowDebugger, sitePerm: 'debugger', tab });
         return;
       }
       case 'debug/detach': {
@@ -495,11 +503,13 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
       }
       case 'debug/console/read': {
         const tab = await resolveTab(command.tabId);
+        if (!settings.allowDebugger || !await perms.checkPermission(tab.url,'debugger')) throw new Error('Diagnostics unavailable on this site.');
         sendAgentResult(command.id, { entries: dbg.readConsole(tab.id, command.limit) });
         return;
       }
       case 'debug/network/read': {
         const tab = await resolveTab(command.tabId);
+        if (!settings.allowDebugger || !await perms.checkPermission(tab.url,'debugger')) throw new Error('Diagnostics unavailable on this site.');
         sendAgentResult(command.id, { entries: dbg.readNetwork(tab.id, command.limit) });
         return;
       }
@@ -507,7 +517,7 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
       // ---- recording ----
       case 'recording/start': {
         if (!settings.allowRecording) throw new Error('Recording is disabled by current settings.');
-        const tab = command.tabId ? await resolveTab(command.tabId) : undefined;
+        const tab = await resolveTab(command.tabId);
         if (tab && !(await perms.checkPermission(tab.url, 'recording'))) {
           throw new Error('Recording is not permitted for this site.');
         }
@@ -549,6 +559,37 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
   }
 }
 
+async function openedPreview(tabId:number,id?:string) {
+  if (!settings.showPreviews || !settings.allowPageInspection) return;
+  try {
+    const until = Date.now()+3000;
+    while (Date.now()<until && (await chrome.tabs.get(tabId)).status === 'loading')
+      await new Promise(resolve=>setTimeout(resolve,75));
+    return await preview(await resolveTab(tabId),id);
+  } catch { return; } // A closed or inaccessible tab still opened successfully.
+}
+
+async function capture(tab: BrowserTabSummary, thumbnail:boolean, id?:string, region?:import('../shared/protocol').BoundingBox) {
+  return screenshot(tab.id,async () => {
+    const actual = await chrome.tabs.get(tab.id);
+    if (!actual.active || actual.incognito || actual.pendingUrl || !actual.url || stripUrl(actual.url) !== tab.url)
+      throw new Error('Only the requested visible, non-private web tab can be captured.');
+    await ensureInspectAllowed(actual.url);
+  },region,id ? running.get(id)?.signal : undefined,thumbnail);
+}
+
+async function preview(tab: BrowserTabSummary,id?:string) {
+  if ((id && !running.has(id)) || !settings.showPreviews || !settings.allowPageInspection || !tab.active || !await perms.checkPermission(tab.url,'inspect')) return;
+  const result = await capture(tab,true,id).catch(() => undefined);
+  const image = result?.dataUrl;
+  if (typeof image !== 'string' || image.length > 256 * 1024) return;
+  if (image && settings.showPreviews && state.status === 'connected') {
+    if (state.lastAgentActivity?.id === id) state = {...state,preview:image};
+    publishState();
+    return image;
+  }
+}
+
 async function ensureInspectAllowed(url: string | undefined): Promise<void> {
   if (!settings.allowPageInspection) throw new Error('Page inspection is disabled by the user.');
   if (!(await perms.checkPermission(url, 'inspect'))) {
@@ -556,112 +597,6 @@ async function ensureInspectAllowed(url: string | undefined): Promise<void> {
     throw new Error('Inspection is not permitted for this site (missing "inspect" permission).');
   }
   setTroubleshooting('permission-denied', null);
-}
-
-async function captureScreenshot(windowId: number, region?: unknown): Promise<string> {
-  void region; // region cropping unsupported in SW; documented in result note.
-  return chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
-}
-
-// -----------------------------------------------------------------------------
-// Privileged execution (called immediately in control mode or after approval)
-// -----------------------------------------------------------------------------
-
-async function executePrivileged(command: AgentCommand, activityId: string): Promise<void> {
-  try {
-    let result: unknown;
-    switch (command.type) {
-      case 'tab/navigate': {
-        const tab = await resolveTab(command.tabId);
-        const url = safeUrl(command.url);
-        if (!url) throw new Error('Only http(s) navigation is allowed.');
-        result = await chrome.tabs.update(tab.id, { url });
-        rec.recordAction('tab/navigate', tab.id, { url });
-        break;
-      }
-      case 'page/highlight': {
-        const tab = await resolveTab(command.tabId);
-        result = await sendContentMessage(tab.id, { type: 'highlight', selector: command.selector, text: command.text, ref: command.ref });
-        break;
-      }
-      case 'page/click': {
-        const tab = await resolveTab(command.tabId);
-        result = await sendContentMessage(tab.id, { type: 'click', selector: command.selector, text: command.text, ref: command.ref });
-        rec.recordAction('page/click', tab.id, { selector: command.selector, text: command.text, ref: command.ref });
-        break;
-      }
-      case 'page/type': {
-        const tab = await resolveTab(command.tabId);
-        result = await sendContentMessage(tab.id, { type: 'type', selector: command.selector, ref: command.ref, text: command.text, submit: command.submit });
-        rec.recordAction('page/type', tab.id, { selector: command.selector, ref: command.ref, submit: command.submit });
-        break;
-      }
-      case 'page/keypress': {
-        const tab = await resolveTab(command.tabId);
-        result = await sendContentMessage(tab.id, { type: 'keypress', key: command.key });
-        rec.recordAction('page/keypress', tab.id, { key: command.key });
-        break;
-      }
-      case 'page/scroll': {
-        const tab = await resolveTab(command.tabId);
-        result = await sendContentMessage(tab.id, { type: 'scroll', selector: command.selector, dx: command.dx, dy: command.dy });
-        rec.recordAction('page/scroll', tab.id, { dx: command.dx, dy: command.dy });
-        break;
-      }
-      case 'page/select': {
-        const tab = await resolveTab(command.tabId);
-        result = await sendContentMessage(tab.id, { type: 'select', selector: command.selector, value: command.value });
-        rec.recordAction('page/select', tab.id, { selector: command.selector });
-        break;
-      }
-      case 'page/eval': {
-        const tab = await resolveTab(command.tabId);
-        result = await evalInTab(tab.id, command.expression);
-        rec.recordAction('page/eval', tab.id, { expression: command.expression.slice(0, 120) });
-        break;
-      }
-      case 'debug/attach': {
-        const tab = await resolveTab(command.tabId);
-        try {
-          await dbg.attach(tab.id);
-        } catch (error) {
-          setTroubleshooting('debugger-attach-blocked', error instanceof Error ? error.message : String(error));
-          throw error;
-        }
-        setTroubleshooting('debugger-attach-blocked', null);
-        syncDebuggerTabs();
-        result = { attached: tab.id };
-        break;
-      }
-      default:
-        throw new Error(`Cannot execute command: ${(command as { type: string }).type}`);
-    }
-    updateActivity(activityId, 'completed');
-    sendAgentResult(command.id, result ?? { ok: true });
-  } catch (error) {
-    updateActivity(activityId, 'failed');
-    sendAgentResult(command.id, null, error instanceof Error ? error.message : String(error));
-  }
-}
-
-async function evalInTab(tabId: number, expression: string): Promise<unknown> {
-  const [injection] = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: 'MAIN',
-    func: (code: string) => {
-      try {
-        // eslint-disable-next-line no-new-func
-        const value = new Function(`return (${code})`)();
-        return { ok: true, value: typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    },
-    args: [expression],
-  });
-  const out = injection?.result as { ok: boolean; value?: unknown; error?: string } | undefined;
-  if (!out?.ok) throw new Error(out?.error ?? 'Evaluation failed.');
-  return { value: out.value, untrusted: true };
 }
 
 function updateActivity(id: string, status: AgentActivity['status']): void {
@@ -675,34 +610,15 @@ function updateActivity(id: string, status: AgentActivity['status']): void {
 }
 
 // -----------------------------------------------------------------------------
-// Content-script messaging
-// -----------------------------------------------------------------------------
-
-async function ensureContentScript(tabId: number): Promise<void> {
-  try {
-    await chrome.tabs.sendMessage(tabId, { type: 'ping' });
-  } catch {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/content-script.js'] });
-  }
-}
-
-async function sendContentMessage(tabId: number, message: Record<string, unknown>): Promise<any> {
-  await ensureContentScript(tabId);
-  const response = await chrome.tabs.sendMessage(tabId, message);
-  if (!response?.ok) throw new Error(response?.error ?? 'Content script command failed.');
-  return response;
-}
-
-// -----------------------------------------------------------------------------
 // Chat
 // -----------------------------------------------------------------------------
 
-async function addChat(author: ChatMessage['author'], text: string): Promise<ChatMessage> {
-  const message: ChatMessage = { id: createId('chat'), author, text, createdAt: now() };
+async function addChat(author: ChatMessage['author'], text: string, threadId?:string): Promise<ChatMessage> {
+  const message: ChatMessage = { id: createId('chat'), threadId, author, text, createdAt: now() };
   chat = [...chat, message].slice(-200);
   await saveChat(chat);
   void chrome.runtime.sendMessage({ type: 'chat', message }).catch(() => undefined);
-  sendToAgent({ type: 'chat', message });
+
   return message;
 }
 
@@ -713,6 +629,7 @@ async function addChat(author: ChatMessage['author'], text: string): Promise<Cha
 chrome.runtime.onMessage.addListener((command: UiCommand, _sender, sendResponse: (response: UiResponse) => void) => {
   void (async () => {
     try {
+      await ready;
       switch (command.type) {
         case 'getState':
           sendResponse({ ok: true, data: state });
@@ -749,6 +666,7 @@ chrome.runtime.onMessage.addListener((command: UiCommand, _sender, sendResponse:
         case 'connect':
           settings = { ...settings, ...(command.settings ?? {}), autoConnect: true };
           await saveSettings(settings);
+          state = {...state,controlMode:settings.controlMode};
           connect();
           sendResponse({ ok: true, data: state });
           break;
@@ -756,32 +674,24 @@ chrome.runtime.onMessage.addListener((command: UiCommand, _sender, sendResponse:
           disconnect();
           sendResponse({ ok: true, data: state });
           break;
+        case 'listThreads':
+          if (!threads) throw new Error('Connect to Flash first');
+          sendResponse({ok:true,data:await threads.list()});
+          break;
         case 'sendChat':
-          sendResponse({ ok: true, data: await addChat('user', command.text) });
+          if (!threads) throw new Error('Connect to Flash first');
+          await threads.send(command.threadId,command.text);
+          sendResponse({ ok: true, data: await addChat('user', command.text,command.threadId) });
           break;
         case 'updateSettings':
           settings = { ...settings, ...command.settings };
           await saveSettings(settings);
+          sendToAgent(makeHello(chrome.runtime.getManifest().version,capabilities()));
+          if (!settings.showPreviews || !settings.allowPageInspection) state = {...state,preview:undefined};
           state = { ...state, endpoint: settings.endpoint, tokenPreview: tokenPreview(settings.token), controlMode: settings.controlMode };
           publishState();
           sendResponse({ ok: true, data: state });
           break;
-        case 'approveActivity': {
-          const pending = pendingActivities.get(command.id);
-          if (!pending) throw new Error('Activity not found.');
-          pendingActivities.delete(command.id);
-          await executePrivileged(pending, command.id);
-          sendResponse({ ok: true, data: state });
-          break;
-        }
-        case 'rejectActivity': {
-          const pending = pendingActivities.get(command.id);
-          pendingActivities.delete(command.id);
-          updateActivity(command.id, 'rejected');
-          sendAgentResult(pending?.id, null, 'Rejected by user.');
-          sendResponse({ ok: true, data: state });
-          break;
-        }
         default:
           sendResponse({ ok: false, error: `Unknown UI command: ${(command as { type: string }).type}` });
       }
@@ -793,4 +703,4 @@ chrome.runtime.onMessage.addListener((command: UiCommand, _sender, sendResponse:
 });
 
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
-void init();
+const ready = init();

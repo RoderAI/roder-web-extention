@@ -4,8 +4,7 @@
 // Per-origin site permissions: storage + checks.
 //
 // Privileged commands are gated by BOTH the global control mode / capability
-// toggle AND the per-origin permission stored here. Defaults are conservative
-// (only `inspect` on; everything else off).
+// toggle AND the per-origin permission stored here.
 // =============================================================================
 
 import type { OriginPermissionEntry, SitePermission, SitePermissions } from '../shared/protocol';
@@ -69,12 +68,4 @@ export async function checkPermission(url: string | undefined, perm: SitePermiss
   if (!origin) return false;
   const perms = await getPermissions(origin);
   return Boolean(perms[perm]);
-}
-
-/** Does the origin require explicit per-action approval (i.e. not alwaysAllow)? */
-export async function requiresApproval(url: string | undefined): Promise<boolean> {
-  const origin = originOf(url);
-  if (!origin) return true;
-  const perms = await getPermissions(origin);
-  return !perms.alwaysAllow;
 }

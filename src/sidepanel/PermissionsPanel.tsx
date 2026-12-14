@@ -8,11 +8,7 @@ const PERM_LABELS: Array<{ key: SitePermission; label: string }> = [
   { key: 'interact', label: 'Interact' },
   { key: 'eval', label: 'Eval' },
   { key: 'debugger', label: 'Debugger' },
-  { key: 'download', label: 'Download' },
-  { key: 'upload', label: 'Upload' },
   { key: 'recording', label: 'Recording' },
-  { key: 'schedule', label: 'Schedule' },
-  { key: 'alwaysAllow', label: 'Always allow (skip approval)' },
 ];
 
 export function PermissionsPanel({ activeOrigin }: { activeOrigin?: string }) {
@@ -78,7 +74,7 @@ export function PermissionsPanel({ activeOrigin }: { activeOrigin?: string }) {
         <button className="btn ghost" onClick={() => void addOrigin()}>Add</button>
       </div>
       {error ? <div className="error-text">{error}</div> : null}
-      {entries.length === 0 ? <div className="small">No per-origin permissions configured. Defaults: inspect only.</div> : null}
+      {entries.length === 0 ? <div className="small">Inspection and interaction are enabled by default. Add a site to change its access.</div> : null}
       {entries.map((entry) => (
         <div key={entry.origin} className="perm-card">
           <div className="perm-card-head">

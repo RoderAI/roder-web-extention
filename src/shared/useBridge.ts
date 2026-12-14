@@ -51,18 +51,9 @@ export function useBridge() {
     await refresh();
   }, [refresh]);
 
-  const sendChat = useCallback(async (text: string) => {
-    const message = await sendCommand<ChatMessage>({ type: 'sendChat', text });
-    setChat((current) => [...current, message].slice(-200));
+  const sendChat = useCallback(async (threadId:string,text: string) => {
+    await sendCommand<ChatMessage>({ type: 'sendChat', threadId,text });
   }, []);
 
-  const approve = useCallback(async (id: string) => {
-    await sendCommand<BridgeState>({ type: 'approveActivity', id });
-  }, []);
-
-  const reject = useCallback(async (id: string) => {
-    await sendCommand<BridgeState>({ type: 'rejectActivity', id });
-  }, []);
-
-  return { state, settings, chat, outputs, error, refresh, saveSettings, connect, disconnect, sendChat, approve, reject };
+  return { state, settings, chat, outputs, error, refresh, saveSettings, connect, disconnect, sendChat };
 }
