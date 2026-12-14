@@ -1,15 +1,17 @@
 {
   "name": "roder-chrome",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Chrome extension bridge for collaborative Roder/Gode browser control.",
+  "description": "Chrome extension bridge for collaborative Roder Flash browser control.",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build && node scripts-write-manifest.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "check": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser": "node scripts/test-browser.mjs",
+    "test:server": "node scripts/test-app-server.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
@@ -24,7 +26,9 @@
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "vitest": "^4.1.8"
+    "playwright": "^1.66.0",
+    "vitest": "^4.1.8",
+    "ws": "^8.23.2"
   },
   "packageManager": "pnpm@10.32.1"
 }

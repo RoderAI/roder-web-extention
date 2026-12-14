@@ -18,3 +18,20 @@ const icons = resolve(root, 'icons');
 if (existsSync(icons)) {
   cpSync(icons, resolve(dist, 'icons'), { recursive: true, force: true });
 }
+
+// Manifest content scripts run as classic scripts, without module imports.
+const { build } = await import('vite');
+for (const name of ['content-script', 'pair']) {
+  await build({
+    configFile: false,
+    build: {
+      emptyOutDir: false,
+      lib: {
+        entry: resolve(root, 'src/content', name + '.ts'),
+        formats: ['iife'],
+        fileName: () => 'content/' + name + '.js',
+        name: 'RoderContent',
+      },
+    },
+  });
+}

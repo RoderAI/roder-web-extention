@@ -4,7 +4,7 @@
 // Roder Chrome bridge wire protocol (roder.remote.v1)
 //
 // This module is the single source of truth for the typed wire protocol spoken
-// between the Roder app-server (gode) and this Chrome extension. `types.ts`
+// between the Roder app-server (Roder) and this Chrome extension. `types.ts`
 // re-exports everything here so existing imports keep working.
 // =============================================================================
 
@@ -32,7 +32,6 @@ export const CAPABILITIES = {
   pageScroll: 'page.scroll',
   pageSelect: 'page.select',
   pageHighlight: 'page.highlight',
-  pageUpload: 'page.upload',
   pageEval: 'page.eval',
   debug: 'debug',
   recording: 'recording',
@@ -53,8 +52,7 @@ export type SitePermission =
   | 'download'
   | 'upload'
   | 'recording'
-  | 'schedule'
-  | 'alwaysAllow';
+  | 'schedule';
 
 export interface SitePermissions {
   inspect: boolean;
@@ -65,19 +63,17 @@ export interface SitePermissions {
   upload: boolean;
   recording: boolean;
   schedule: boolean;
-  alwaysAllow: boolean;
 }
 
 export const defaultSitePermissions: SitePermissions = {
   inspect: true,
-  interact: false,
+  interact: true,
   eval: false,
   debugger: false,
   download: false,
   upload: false,
   recording: false,
   schedule: false,
-  alwaysAllow: false,
 };
 
 export interface OriginPermissionEntry {
@@ -95,14 +91,13 @@ export interface BridgeSettings {
   token: string;
   autoConnect: boolean;
   controlMode: ControlMode;
+  showPreviews: boolean;
   allowPageInspection: boolean;
   allowNavigation: boolean;
   allowInput: boolean;
   // New capability category toggles (global gates, combined with per-origin perms).
   allowEval: boolean;
   allowDebugger: boolean;
-  allowDownload: boolean;
-  allowUpload: boolean;
   allowRecording: boolean;
 }
 
@@ -114,6 +109,7 @@ export interface BridgeState {
   activeTab?: BrowserTabSummary;
   connectedAt?: number;
   lastError?: string;
+  preview?: string;
   lastAgentActivity?: AgentActivity;
   troubleshooting?: TroubleshootingState[];
   debuggerTabs?: number[];
@@ -148,10 +144,11 @@ export interface AgentActivity {
   label: string;
   tabId?: number;
   createdAt: number;
-  status: 'pending' | 'running' | 'completed' | 'rejected' | 'failed';
+  status: 'running' | 'completed' | 'failed';
 }
 
 export interface ChatMessage {
+  threadId?:string;
   id: string;
   author: 'user' | 'agent' | 'system';
   text: string;
@@ -307,10 +304,9 @@ export type UiCommand =
   | { type: 'getPermissions' }
   | { type: 'setPermission'; origin: string; perms: Partial<SitePermissions> }
   | { type: 'removePermission'; origin: string }
-  | { type: 'sendChat'; text: string }
-  | { type: 'updateSettings'; settings: Partial<BridgeSettings> }
-  | { type: 'approveActivity'; id: string }
-  | { type: 'rejectActivity'; id: string };
+  | { type:'listThreads' }
+  | { type: 'sendChat'; threadId:string; text: string }
+  | { type: 'updateSettings'; settings: Partial<BridgeSettings> };
 
 export type UiResponse<T = unknown> =
   | { ok: true; data: T }
@@ -323,7 +319,7 @@ export interface DebugSummary {
 }
 
 // -----------------------------------------------------------------------------
-// extension -> gode unsolicited events
+// extension -> Roder unsolicited events
 // -----------------------------------------------------------------------------
 
 export type BridgeEvent =
@@ -339,14 +335,17 @@ export type BridgeEvent =
   | { type: 'debug/network'; tabId: number; entry: NetworkEntry };
 
 // -----------------------------------------------------------------------------
-// gode -> extension commands
+// Roder -> extension commands
 // -----------------------------------------------------------------------------
 
 export type SnapshotInclude = 'text' | 'controls' | 'forms' | 'iframes' | 'boxes';
 
 export type AgentCommand =
+  | { type: 'command/cancel'; id?:string; targetId:string }
   // chat
   | { type: 'chat'; id?: string; text: string }
+  | { type: 'browsers/list'; id?: string }
+  | { type: 'session/mode'; id?: string; mode: ControlMode }
   // tabs
   | { type: 'tabs/list'; id?: string }
   | { type: 'tab/activate'; id?: string; tabId: number }
@@ -357,7 +356,7 @@ export type AgentCommand =
   // inspect
   | { type: 'page/snapshot'; id?: string; tabId?: number; include?: SnapshotInclude[] }
   | { type: 'page/screenshot'; id?: string; tabId?: number; region?: BoundingBox }
-  | { type: 'page/getText'; id?: string; tabId?: number }
+  | { type: 'page/getText'; id?: string; tabId?: number; selector?: string; ref?: string; text?: string }
   // interact
   | { type: 'page/click'; id?: string; tabId?: number; selector?: string; text?: string; ref?: string }
   | { type: 'page/type'; id?: string; tabId?: number; selector?: string; ref?: string; text: string; submit?: boolean }
@@ -443,14 +442,13 @@ export const defaultSettings: BridgeSettings = {
   endpoint: 'ws://127.0.0.1:0',
   token: '',
   autoConnect: false,
-  controlMode: 'assist',
+  controlMode: 'control',
+  showPreviews: true,
   allowPageInspection: true,
-  allowNavigation: false,
-  allowInput: false,
+  allowNavigation: true,
+  allowInput: true,
   allowEval: false,
   allowDebugger: false,
-  allowDownload: false,
-  allowUpload: false,
   allowRecording: false,
 };
 

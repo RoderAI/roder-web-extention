@@ -4,9 +4,7 @@
 // Enriched page snapshot: aria roles/names, form metadata, bounding boxes,
 // viewport info, iframe boundaries, and stable element refs.
 //
-// Stable refs: each captured element is assigned a `data-roder-ref` attribute
-// (when it does not already have one) so a ref returned in a snapshot can be
-// re-resolved later for click/type/etc even if the DOM shifts.
+// References are held in the isolated content-script world and bound to this document.
 // =============================================================================
 
 import type {
@@ -19,10 +17,9 @@ import type {
   SnapshotInclude,
   ViewportInfo,
 } from '../shared/protocol';
-import { safeFieldValue } from '../shared/redaction';
+import { stripUrl, safeFieldValue } from '../shared/redaction';
 
-export const REF_ATTR = 'data-roder-ref';
-let refCounter = 0;
+import { ensureRef } from './refs';
 
 const CONTROL_SELECTOR =
   'a, button, input, textarea, select, [role="button"], [role="link"], [role="checkbox"], [role="tab"], [role="menuitem"], [contenteditable="true"]';
@@ -54,16 +51,6 @@ function selectorFor(element: Element): string {
     current = parent;
   }
   return parts.join(' > ');
-}
-
-/** Assign (or reuse) a stable ref attribute on an element. */
-export function ensureRef(element: Element): string {
-  const existing = element.getAttribute(REF_ATTR);
-  if (existing) return existing;
-  refCounter += 1;
-  const ref = `r${refCounter}`;
-  element.setAttribute(REF_ATTR, ref);
-  return ref;
 }
 
 function visibleText(element: Element): string {
@@ -167,7 +154,7 @@ function collectControls(includeBoxes: boolean): PageControl[] {
         name: input.name || undefined,
         id: element.id || undefined,
         type,
-        href: element instanceof HTMLAnchorElement ? element.href : undefined,
+        href: element instanceof HTMLAnchorElement ? stripUrl(element.href) : undefined,
         value,
         placeholder: input.placeholder || undefined,
         disabled: 'disabled' in input ? Boolean(input.disabled) : undefined,
@@ -200,7 +187,7 @@ function collectForms(): FormMeta[] {
         ref: ensureRef(form),
         name: form.getAttribute('name') ?? undefined,
         id: form.id || undefined,
-        action: form.getAttribute('action') ?? undefined,
+        action: form.hasAttribute('action') ? stripUrl(form.action) : undefined,
         method: form.getAttribute('method') ?? undefined,
         fields,
       } satisfies FormMeta;
@@ -220,7 +207,7 @@ function collectIframes(includeBoxes: boolean): IframeBoundary[] {
       }
       const boundary: IframeBoundary = {
         index,
-        src: frame.getAttribute('src') ?? undefined,
+        src: frame.hasAttribute('src') ? stripUrl(frame.src) : undefined,
         crossOrigin,
       };
       if (includeBoxes) boundary.box = boxOf(frame);
@@ -244,7 +231,7 @@ export function captureSnapshot(include?: SnapshotInclude[]): PageSnapshot {
   const includeBoxes = want('boxes');
   return {
     title: document.title,
-    url: location.href,
+    url: stripUrl(location.href),
     text: want('text') ? document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 12000) : '',
     controls: want('controls') ? collectControls(includeBoxes) : [],
     forms: want('forms') ? collectForms() : undefined,

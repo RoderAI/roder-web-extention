@@ -1,0 +1,132 @@
+/* Flash activity and shared controls */
+:root {
+  --surface: #fff;
+  --surface-subtle: #f7f7f5;
+  --surface-muted: #efefed;
+  --text: #292926;
+  --text-strong: #181817;
+  --text-secondary: #666660;
+  --primary: #292926;
+  --primary-hover: #41413e;
+  --primary-soft: #eeefec;
+  --border: #deded9;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #191918;
+    --surface-subtle: #242422;
+    --surface-muted: #353533;
+    --text: #e7e7e4;
+    --text-strong: #fafaf8;
+    --text-secondary: #bdbdb8;
+    --primary: #f2f2f0;
+    --primary-hover: #d4d4cf;
+    --primary-soft: #343432;
+    --border: #41413e;
+  }
+}
+.btn.primary,
+.composer-send,
+.logo {
+  color: var(--surface);
+  background: var(--primary);
+}
+.btn {
+  border-radius: 9px;
+}
+.live-shell {
+  display: flex;
+  flex-direction: column;
+}
+.live-main {
+  flex: 1;
+  min-height: 0;
+}
+.live-topbar,
+.composer-bar {
+  flex: none;
+}
+.tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.tab-btn {
+  padding: 7px 6px;
+  font-weight: 400;
+}
+.tab-btn.active {
+  background: transparent;
+  color: var(--text-strong);
+  font-weight: 700;
+}
+:focus-visible {
+  outline: 2px solid #478def;
+  outline-offset: 2px;
+}
+.browser-activity {
+  margin: 12px 12px 6px;
+  background: var(--surface-muted);
+  color: var(--text-strong);
+  padding: 13px;
+  border-radius: 17px;
+  flex: none;
+}
+.browser-activity header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.browser-activity strong {
+  font-weight: 550;
+}
+.browser-activity img {
+  display: block;
+  width: 100%;
+  max-height: min(28vh, 220px);
+  object-fit: contain;
+  border-radius: 12px;
+  margin-top: 12px;
+  background: var(--surface-subtle);
+}
+.chrome-mark {
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(from -60deg, #ea4335 33%, #fbbc04 0 66%, #34a853 0);
+}
+.chrome-mark::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #4285f4;
+  border: 1px solid white;
+}
+.thread-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+}
+.thread-picker select {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  font-size: 12px;
+}
+
+@media (max-height: 520px) {
+  .browser-activity img {
+    max-height: 15vh;
+  }
+  .live-topbar {
+    padding-block: 5px;
+  }
+}
