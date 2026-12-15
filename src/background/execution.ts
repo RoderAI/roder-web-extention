@@ -33,6 +33,7 @@ export async function bindCommand(
 }
 function modeAllowed(command: AgentCommand, settings: BridgeSettings): boolean {
   switch (command.type) {
+    case "tab/reload":
     case "tab/navigate":
       return settings.allowNavigation && settings.controlMode === "control";
     case "page/highlight":
@@ -80,6 +81,10 @@ async function execute(
   signal?.throwIfAborted();
   let action: unknown;
   switch (command.type) {
+    case "tab/reload":
+      await chrome.tabs.reload(tabId);
+      action = { tabId };
+      break;
     case "tab/navigate": {
       const url = safeUrl(command.url);
       if (!url) throw new Error("Only http(s) navigation is allowed");

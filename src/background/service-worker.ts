@@ -414,6 +414,7 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
       }
 
       // ---- navigation (privileged) ----
+      case 'tab/reload':
       case 'tab/navigate': {
         const tab = await resolveTab(command.tabId);
         await gate(command, 'Navigate tab', { modeAllowed: settings.allowNavigation && settings.controlMode === "control", sitePerm: 'interact', tab });
@@ -421,6 +422,14 @@ async function runAgentCommand(command: AgentCommand): Promise<void> {
       }
 
       // ---- inspect ----
+      case 'page/domSnapshot':
+      case 'page/waitFor': {
+        const tab = await resolveTab(command.tabId);
+        await ensureInspectAllowed(tab.url);
+        const response = await sendContentMessage(tab.id, {...command, type:command.type.slice(5)});
+        sendAgentResult(command.id, {...response,tabId:tab.id,untrusted:true,preview:await preview(tab,command.id)});
+        return;
+      }
       case 'page/snapshot': {
         const tab = await resolveTab(command.tabId);
         await ensureInspectAllowed(tab.url);

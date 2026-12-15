@@ -358,19 +358,22 @@ export type AgentCommand =
   | { type: 'tab/activate'; id?: string; tabId: number }
   | { type: 'tab/open'; id?: string; url: string; active?: boolean }
   | { type: 'tab/close'; id?: string; tabId: number }
+  | { type: 'tab/reload'; id?: string; tabId?: number }
   | { type: 'tab/navigate'; id?: string; tabId?: number; url: string }
   | { type: 'tabs/group'; id?: string; tabIds: number[]; title?: string }
   // inspect
+  | { type:'page/domSnapshot'; id?:string;tabId?:number;selector?:string }
+  | { type:'page/waitFor'; id?:string;tabId?:number;role:string;name?:string;state?:'visible'|'hidden';timeoutMs?: number }
   | { type: 'page/snapshot'; id?: string; tabId?: number; include?: SnapshotInclude[] }
   | { type: 'page/screenshot'; id?: string; tabId?: number; region?: BoundingBox }
-  | { type: 'page/getText'; id?: string; tabId?: number; selector?: string; ref?: string; text?: string }
+  | { type: 'page/getText'; role?:string;name?:string; id?: string; tabId?: number; selector?: string; ref?: string; text?: string }
   // interact
-  | { type: 'page/click'; id?: string; tabId?: number; selector?: string; text?: string; ref?: string }
-  | { type: 'page/type'; id?: string; tabId?: number; selector?: string; ref?: string; text: string; submit?: boolean }
+  | { type: 'page/click'; role?:string;name?:string; id?: string; tabId?: number; selector?: string; text?: string; ref?: string }
+  | { type: 'page/type'; role?:string;name?:string; id?: string; tabId?: number; selector?: string; ref?: string; text: string; submit?: boolean }
   | { type: 'page/keypress'; id?: string; tabId?: number; key: string }
   | { type: 'page/scroll'; id?: string; tabId?: number; selector?: string; dx?: number; dy?: number }
   | { type: 'page/select'; id?: string; tabId?: number; selector: string; value: string }
-  | { type: 'page/highlight'; id?: string; tabId?: number; selector?: string; text?: string; ref?: string }
+  | { type: 'page/highlight'; role?:string;name?:string; id?: string; tabId?: number; selector?: string; text?: string; ref?: string }
   | { type: 'page/upload'; id?: string; tabId: number; selector: string; fileRef:string }
   | {type:'page/download';id?:string;tabId?:number;url:string}
   | {type:'page/captions'|'bookmark/add';id?:string;tabId?:number}

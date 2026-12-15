@@ -1,12 +1,23 @@
-import {attachFile,captions} from './context';
+import { domSnapshot, waitFor } from "./semantics";
+import { attachFile, captions } from "./context";
 import { captureSnapshot, getPageText } from "./snapshot";
 import { safeFieldValue } from "../shared/redaction";
-import { resolveTarget, focused, highlight, probe, selectOption } from "./actions";
+import {
+  resolveTarget,
+  focused,
+  highlight,
+  probe,
+  selectOption,
+} from "./actions";
 import { documentToken } from "./refs";
 import { maskSecrets, settle } from "./observation";
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const supported = [
-    "attachFile","captions","ping",
+    "attachFile",
+    "captions",
+    "ping",
+    "domSnapshot",
+    "waitFor",
     "snapshot",
     "getText",
     "highlight",
@@ -20,18 +31,34 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!supported.includes(message?.type)) return false;
   void (async () => {
     switch (message.type) {
-      case "attachFile":return attachFile(message);
-      case "captions":return captions();
+      case "attachFile":
+        return attachFile(message);
+      case "captions":
+        return captions();
+      case "domSnapshot":
+        return { tree: domSnapshot(message.selector) };
+      case "waitFor":
+        return waitFor(message);
       case "ping":
         return { documentToken };
       case "snapshot":
         return { snapshot: captureSnapshot(message.include) };
       case "getText": {
-        if (!message.ref && !message.selector && !message.text) return {text:getPageText()};
+        if (
+          !message.role &&
+          !message.name &&
+          !message.ref &&
+          !message.selector &&
+          !message.text
+        )
+          return { text: getPageText() };
         const target = resolveTarget(message);
-        const text = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
-          ? safeFieldValue(target.value,target,12000) ?? '' : target.innerText.slice(0,12000);
-        return {text};
+        const text =
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement
+            ? (safeFieldValue(target.value, target, 12000) ?? "")
+            : target.innerText.slice(0, 12000);
+        return { text };
       }
       case "highlight":
         return highlight(message);

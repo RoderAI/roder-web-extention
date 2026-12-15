@@ -25,7 +25,13 @@ const app = spawn(
   process.argv[2],
   ['app-server', '--remote', '--listen', endpoint, '--auth-token', 'env:TEST_TOKEN'],
   {
-    env: { PATH: process.env.PATH, HOME: temp, RODER_CONFIG_DIR: temp, RODER_DATA_DIR: temp, TEST_TOKEN: token },
+    env: {
+      PATH: process.env.PATH,
+      HOME: temp,
+      RODER_CONFIG_DIR: temp,
+      RODER_DATA_DIR: temp,
+      TEST_TOKEN: token,
+    },
     cwd: temp,
   },
 );
@@ -76,12 +82,22 @@ try {
   }
   const status = await call('chrome/status');
   assert.ok(status.connected);
+  assert.equal(status.mode, 'control');
   await call('thread/list', { limit: 5 });
   const { tabs } = await call('chrome/tabs/list');
   const tabId = tabs.find((t) => t.title === 'Fixture').id;
   const snap = await call('chrome/page/snapshot', { tabId });
   assert.match(snap.preview, /^data:image\/jpeg;base64,/);
-  const clicked = await call('chrome/page/action', { tabId, action: 'click', text: 'Apply' });
+  const outline = await call('chrome/page/action', { tabId, action: 'domSnapshot' });
+  assert.equal(outline.tree, await page.locator('body').ariaSnapshot());
+  const clicked = await call('chrome/page/action', { tabId, action: 'click', role: 'button', name: 'Apply' });
+  const waited = await call('chrome/page/action', {
+    tabId,
+    action: 'waitFor',
+    role: 'heading',
+    name: 'Done',
+  });
+  assert.equal(waited.state, 'visible');
   assert.match(clicked.observation.text, /Done/);
   await panel.locator('.browser-activity img').waitFor({ timeout: 3000 });
   console.log('live app-server preview OK');
@@ -117,7 +133,8 @@ try {
   await panel.getByLabel('Workspace for new thread').selectOption(workspace.id, { timeout: 4000 });
   await panel.waitForFunction(
     (id) =>
-      document.querySelector('[aria-label="Flash thread"]').value !== id || document.querySelector('[role=alert]'),
+      document.querySelector('[aria-label="Flash thread"]').value !== id ||
+      document.querySelector('[role=alert]'),
     thread.id,
     { timeout: 5000 },
   );
