@@ -1,5 +1,12 @@
 import { ensureRef, resolveRef } from "./refs";
-type Target = { ref?: string; selector?: string; text?: string };
+import { byRole } from "./semantics";
+type Target = {
+  role?: string;
+  name?: string;
+  ref?: string;
+  selector?: string;
+  text?: string;
+};
 function visible(element: HTMLElement): boolean {
   const box = element.getBoundingClientRect();
   const style = getComputedStyle(element);
@@ -12,7 +19,11 @@ function visible(element: HTMLElement): boolean {
 }
 export function resolveTarget(opts: Target): HTMLElement {
   let candidates: HTMLElement[];
-  if (opts.ref)
+  if (opts.role || opts.name !== undefined) {
+    if (!opts.role || opts.selector || opts.ref || opts.text !== undefined)
+      throw new Error("Use role and name alone as the target");
+    candidates = byRole(opts.role, opts.name);
+  } else if (opts.ref)
     candidates = [resolveRef(opts.ref)].filter((e): e is HTMLElement => !!e);
   else if (opts.selector)
     candidates = Array.from(

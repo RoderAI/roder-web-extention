@@ -1,6 +1,6 @@
 {
   "name": "roder-chrome",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Chrome extension bridge for collaborative Roder Flash browser control.",
   "type": "module",
@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
+    "dom-accessibility-api": "0.7.0",
     "lucide-react": "latest",
     "react": "latest",
     "react-dom": "latest",

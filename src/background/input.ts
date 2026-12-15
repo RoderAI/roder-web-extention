@@ -169,6 +169,8 @@ export async function inputAction(
           const point = await content(tabId, {
             selector: command.selector,
             ref: command.ref,
+            role: command.role,
+            name: command.name,
             type: "probe",
             editing: true,
           });
@@ -258,11 +260,16 @@ export async function screenshot(
               y: view.scrollY + box.y,
               width: box.width,
               height: box.height,
-              scale: thumbnail ? Math.min(1,760 / Math.max(box.width, box.height) / view.ratio) : 1,
+              scale: thumbnail
+                ? Math.min(
+                    1,
+                    760 / Math.max(box.width, box.height) / view.ratio,
+                  )
+                : 1,
             },
           });
           return {
-            dataUrl: `data:image/${thumbnail ? "jpeg":"png"};base64,${result.data}`,
+            dataUrl: `data:image/${thumbnail ? "jpeg" : "png"};base64,${result.data}`,
             width: box.width,
             height: box.height,
             coordinateSpace: "CSS viewport pixels",

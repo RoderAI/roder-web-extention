@@ -74,3 +74,16 @@ The tests use temporary browser profiles. No signed-in browser is required.
   Settings and save. History searches cover seven days. Both searches return
   up to 20 results and omit URL queries and fragments. Results can contain
   private titles or paths. Disable the source to revoke access.
+
+## Page outlines and role targets
+
+With paired Flash, use `chrome_dom_snapshot` to read an indented list of
+headings, controls and landmarks. A CSS selector scopes the outline to one
+element. For example, `chrome_click` with `{"role":"button","name":"Apply"}`
+clicks a unique visible match. Use the same targeting with `chrome_type`,
+`chrome_page_text` or `chrome_highlight`. Use a snapshot ref for ambiguous names.
+`chrome_wait_for` waits for a role to appear or disappear (up to 10 seconds).
+
+The outline is limited to 140 rows and 16,000 characters plus a truncation
+notice. It omits shadow trees, frame contents and field values. The Chromium
+test compares two synthetic pages with Playwright's accessibility snapshots.

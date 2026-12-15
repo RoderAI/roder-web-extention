@@ -1,3 +1,4 @@
+import { compareOutline } from './test-semantics.mjs';
 import { chromium } from 'playwright';
 import { WebSocketServer } from 'ws';
 import http from 'node:http';
@@ -8,7 +9,7 @@ const dir = resolve('dist');
 const server = http.createServer((_, res) => {
   res.setHeader('content-type', 'text/html');
   res.end(
-    '<title>Sample</title><h1>Local test</h1><input id="field"><button onclick="document.querySelector(\'h1\').textContent=\'Done\'">Apply</button><select id="choice"><option>One</option><option>Two</option></select><input type="file" id="upload"><video></video>',
+    '<title>Sample</title><main><h1>Local test</h1><input id="field" aria-label="Recipe"><button onclick="document.querySelector(\'h1\').textContent=\'Done\'">Apply</button></main><select id="choice"><option>One</option><option>Two</option></select><input type="file" id="upload"><video></video>',
   );
 });
 server.listen(0, '127.0.0.1');
@@ -50,14 +51,18 @@ try {
           JSON.stringify({
             jsonrpc: '2.0',
             method: 'item/completed',
-            params: { threadId: 'demo', event: { item: { type: 'agentMessage', text: 'Here is the result' } } },
+            params: {
+              threadId: 'demo',
+              event: { item: { type: 'agentMessage', text: 'Here is the result' } },
+            },
           }),
         );
       }
     }),
   );
   await panel.evaluate(
-    (endpoint) => chrome.runtime.sendMessage({ type: 'connect', settings: { endpoint, token: 'local-test' } }),
+    (endpoint) =>
+      chrome.runtime.sendMessage({ type: 'connect', settings: { endpoint, token: 'local-test' } }),
     'ws://127.0.0.1:' + port,
   );
   const [socket] = await connected;
@@ -85,11 +90,27 @@ try {
   const snap = await call('page/snapshot', { tabId });
   assert.match(snap.preview, /^data:image\/jpeg;base64,/);
   assert.ok(snap.snapshot.controls.length >= 3);
-  await call('page/type', { tabId, selector: '#field', text: 'Pasta' });
+  const tree = await call('page/domSnapshot', { tabId, selector: 'main' });
+  assert.equal(tree.tree, await page.locator('main').ariaSnapshot());
+  console.log('Matched Playwright', tree.tree);
+  await call('page/type', { tabId, role: 'textbox', name: 'Recipe', text: 'Pasta' });
   assert.equal((await call('page/getText', { tabId, selector: '#field' })).text, 'Pasta');
   await call('page/select', { tabId, selector: '#choice', value: 'Two' });
-  const clicked = await call('page/click', { tabId, text: 'Apply' });
+  const clicked = await call('page/click', { tabId, role: 'button', name: 'Apply' });
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<button hidden>Apply</button><button>Duplicate</button><button>Duplicate</button>',
+    );
+    setTimeout(() => (document.querySelector('h1').textContent = 'Saved'), 250);
+  });
+  await call('page/waitFor', { tabId, role: 'heading', name: 'Saved' });
+  await call('page/waitFor', { tabId, role: 'heading', name: 'Done', state: 'hidden' });
+  await call('page/waitFor', { tabId, role: 'heading', name: 'Missing', timeoutMs: 50 }, false);
+  await call('page/click', { tabId, role: 'button', name: 'Duplicate' }, false);
+  assert.equal((await call('page/getText', { tabId, role: 'button', name: 'Apply' })).text, 'Apply');
   assert.match(clicked.observation.text, /Done/);
+  await compareOutline(page, call, tabId);
   await panel.locator('.browser-activity img').waitFor({ timeout: 3000 });
   await panel.getByLabel('Flash thread').selectOption('demo');
   await panel.getByPlaceholder('Message Roder…').fill('Inspect this page');
@@ -97,7 +118,10 @@ try {
   await panel.getByText('Here is the result').waitFor({ timeout: 3000 });
   assert.equal(await panel.getByText('Inspect this page', { exact: true }).count(), 1);
   if (process.env.PANEL_SCREENSHOT) await panel.screenshot({ path: process.env.PANEL_SCREENSHOT });
-  const { dataUrl } = await call('page/screenshot', { tabId, region: { x: 0, y: 0, width: 100, height: 80 } });
+  const { dataUrl } = await call('page/screenshot', {
+    tabId,
+    region: { x: 0, y: 0, width: 100, height: 80 },
+  });
   assert.equal(Buffer.from(dataUrl.split(',')[1], 'base64').readUInt32BE(16), 100);
   await page.evaluate(() => {
     const track = document.querySelector('video').addTextTrack('captions');
@@ -118,6 +142,10 @@ try {
   await call('page/upload', { tabId, selector: '#upload', fileRef }, false);
   await call('page/keypress', { tabId, key: 'Tab' });
   await call('page/scroll', { tabId, dy: 50 });
+  const refreshed = await call('tab/reload', { tabId });
+  assert.match(refreshed.observation.text, /Local test/);
+  assert.ok(refreshed.preview);
+  await call('page/click', { tabId, ref: snap.snapshot.controls[1].ref }, false);
   const opened = await call('tab/open', { url: 'http://127.0.0.1:' + port });
   assert.ok(opened.preview);
   await call('tab/close', { tabId: opened.tabId });
@@ -128,6 +156,7 @@ try {
   assert.equal((await call('page/snapshot', { tabId })).preview, undefined);
   await call('session/mode', { mode: 'observe' });
   await call('page/click', { tabId, text: 'Apply' }, false);
+  await call('tab/reload', { tabId }, false);
   await panel.bringToFront();
   await call('page/screenshot', { tabId }, false);
 } finally {

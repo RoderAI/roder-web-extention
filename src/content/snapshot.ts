@@ -1,3 +1,4 @@
+import {accessibleName,implicitRole} from './semantics';
 /// <reference types="chrome" />
 
 // =============================================================================
@@ -71,63 +72,6 @@ function boxOf(element: Element): BoundingBox {
     width: Math.round(rect.width),
     height: Math.round(rect.height),
   };
-}
-
-/** Compute the accessible name following a simplified aria algorithm. */
-function accessibleName(element: HTMLElement): string | undefined {
-  const ariaLabel = element.getAttribute('aria-label');
-  if (ariaLabel) return ariaLabel.trim();
-
-  const labelledBy = element.getAttribute('aria-labelledby');
-  if (labelledBy) {
-    const names = labelledBy
-      .split(/\s+/)
-      .map((id) => document.getElementById(id)?.textContent?.trim())
-      .filter(Boolean);
-    if (names.length) return names.join(' ');
-  }
-
-  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
-    if (element.labels && element.labels.length) {
-      const text = Array.from(element.labels)
-        .map((l) => l.textContent?.trim())
-        .filter(Boolean)
-        .join(' ');
-      if (text) return text;
-    }
-    if (element instanceof HTMLInputElement && element.placeholder) return element.placeholder;
-  }
-
-  const title = element.getAttribute('title');
-  if (title) return title.trim();
-
-  return undefined;
-}
-
-function implicitRole(element: HTMLElement): string | undefined {
-  const explicit = element.getAttribute('role');
-  if (explicit) return explicit;
-  const tag = element.tagName.toLowerCase();
-  switch (tag) {
-    case 'a':
-      return (element as HTMLAnchorElement).href ? 'link' : undefined;
-    case 'button':
-      return 'button';
-    case 'select':
-      return 'combobox';
-    case 'textarea':
-      return 'textbox';
-    case 'input': {
-      const type = (element as HTMLInputElement).type;
-      if (type === 'checkbox') return 'checkbox';
-      if (type === 'radio') return 'radio';
-      if (type === 'button' || type === 'submit' || type === 'reset') return 'button';
-      if (type === 'range') return 'slider';
-      return 'textbox';
-    }
-    default:
-      return undefined;
-  }
 }
 
 function collectControls(includeBoxes: boolean): PageControl[] {
